@@ -1,6 +1,6 @@
 ﻿// Service worker: la app se abre desde la copia guardada en el teléfono (sin internet y sin gastar visitas a Vercel).
 // Al publicar cambios se sube la versión de CACHE: el teléfono descarga la versión nueva una sola vez.
-const CACHE = 'torneo-v37';
+const CACHE = 'torneo-v38';
 const ASSETS = [
   'index.html', 'styles.css', 'crest.js', 'rules.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png', 'icons/logo-escudo.png', 'icons/logo-escudo-512.png',

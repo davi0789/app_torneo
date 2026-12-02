@@ -1648,9 +1648,9 @@ function torneoCard() {
       <option value="30" ${Number(g.pubRefresh) === 30 ? 'selected' : ''}>Automática cada 30 s durante los partidos</option>
     </select></label>
     <label class="fl">Tiempo mínimo entre actualizaciones del público<select data-tcfg="pubMin">
-      ${[1, 2, 3, 5].map((v) => `<option value="${v}" ${(Number(g.pubMin) || 1) === v ? 'selected' : ''}>${v} minuto${v > 1 ? 's' : ''}${v === 1 ? ' (normal)' : ''}</option>`).join('')}
+      ${[1, 2, 3, 5].map((v) => `<option value="${v}" ${(Number(g.pubMin) || 3) === v ? 'selected' : ''}>${v} minuto${v > 1 ? 's' : ''}${v === 3 ? ' (recomendado)' : ''}</option>`).join('')}
     </select></label>
-    <p class="muted" style="font-size:14px;margin:6px 0 0">Cada actualización de cada teléfono cuenta como una visita a Vercel (plan gratuito: ~1 millón al mes; se revisa en Vercel → Usage). Con unas 500 personas mirando, la automática supera el plan gratuito: úsela solo con un plan de pago, por ejemplo para las finales. Si el uso del mes va alto, suba el tiempo mínimo a 2 o 3 minutos. El reloj del partido corre solo en todos los teléfonos con la hora del servidor.</p>
+    <p class="muted" style="font-size:14px;margin:6px 0 0">Cada actualización de cada teléfono cuenta como una visita a Vercel (plan gratuito: ~1 millón al mes; se revisa en Vercel → Usage). Con unas 500 personas mirando, la automática supera el plan gratuito: úsela solo con un plan de pago, por ejemplo para las finales. Si el uso del mes va alto, suba el tiempo mínimo a 5 minutos. El reloj del partido corre solo en todos los teléfonos con la hora del servidor.</p>
     <p class="muted" style="font-size:14px;margin:8px 0 0">El mínimo y el máximo de jugadores por equipo se configuran en cada categoría, en <b>Inscripción en línea</b> (${esc(catName(S.cat))}: de ${teamSize().min} a ${teamSize().max}). Los demás inscritos aparecen como suplentes.</p>
     <div class="row" style="margin-top:12px">
       <button class="btn ghost sm" data-a="openTorneos">🔁 ${others > 1 ? 'Cambiar de torneo (' + others + ')' : 'Torneos'}</button>
@@ -3004,10 +3004,10 @@ async function refreshRole() {
 
 /* ---- Público (sin sesión): el menor número de consultas a Vercel (plan gratuito: ~1 millón al mes) ----
    Los datos quedan guardados en el teléfono. Se actualizan al abrir la app, al volver a ella, al cambiar de sección
-   o con el botón ↻, pero nunca antes del mínimo (1 minuto, ajustable). Con un partido en vivo se actualiza solo únicamente si el
+   o con el botón ↻, pero nunca antes del mínimo (3 minutos, ajustable). Con un partido en vivo se actualiza solo únicamente si el
    organizador lo activó (Ajustes → Torneo → Actualización del público). Organizadores y árbitros ven todo al momento. */
-// Mínimo entre consultas del público (Ajustes → Torneo): 1, 2, 3 o 5 minutos. Se cambia sin publicar otra versión.
-const pubMin = () => { const v = Number(TOR().config && TOR().config.pubMin); return ([1, 2, 3, 5].includes(v) ? v : 1) * 60000; };
+// Mínimo entre consultas del público (Ajustes → Torneo): 1, 2, 3 o 5 minutos (3 si no se eligió). Se cambia sin publicar otra versión.
+const pubMin = () => { const v = Number(TOR().config && TOR().config.pubMin); return ([1, 2, 3, 5].includes(v) ? v : 3) * 60000; };
 const hasSession = () => !!(auth && auth.token);
 const pubEvery = () => { const v = Number(TOR().config && TOR().config.pubRefresh); return v === 30 || v === 60 ? v : 0; }; // 0 = manual
 /** ¿Hay un partido en juego, o uno programado que empieza en 10 minutos o empezó hace menos de una hora? */
@@ -3037,7 +3037,8 @@ function startSync() {
     if (document.visibilityState !== 'visible') return;
     if (sync.pendingRender && !isBusy()) render();
     if (hasSession()) {
-      if (sync.dirty) push(); else pull(false);
+      // Los cambios propios se envían enseguida; los de otros teléfonos se consultan cada 10 s (ahorra visitas a Vercel)
+      if (sync.dirty) push(); else if (Date.now() - (sync.at || 0) >= 9500) pull(false);
       if (isAdmin() && S.tab === 'equipos') loadInsc();
       return;
     }
@@ -4628,7 +4629,7 @@ document.addEventListener('change', (e) => {
     if (!isAdmin()) return;
     const g = TC(), k = el.dataset.tcfg;
     if (k === 'pubRefresh') g[k] = [30, 60].includes(Number(el.value)) ? Number(el.value) : 0;
-    else if (k === 'pubMin') g[k] = [1, 2, 3, 5].includes(Number(el.value)) ? Number(el.value) : 1;
+    else if (k === 'pubMin') g[k] = [1, 2, 3, 5].includes(Number(el.value)) ? Number(el.value) : 3;
     else g[k] = Math.max(1, Math.min(30, Math.round(num(el.value, g[k]))));
     delete g.subs; delete g.minPlayers; // campos antiguos: ya no se usan
     save(); render();
@@ -4717,7 +4718,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
 });
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  // updateViaCache 'all': sw.js se revisa con la copia del navegador (15 min, ver vercel.json), no en cada apertura
+  // updateViaCache 'all': sw.js se revisa con la copia del navegador (1 hora, ver vercel.json), no en cada apertura
   const hadSW = !!navigator.serviceWorker.controller;
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'all' }).then((reg) => {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
