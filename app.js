@@ -70,7 +70,7 @@ function newTournament(name = '', color = 0) {
     name, color,
     config: {
       fee: 0, duration: 20,
-      tiebreak: 'h2h',     // h2h = enfrentamiento directo primero | dg = diferencia de goles primero
+      tiebreak: 'dg',      // reglamento 26/27: diferencia de goles · h2h = enfrentamiento directo primero
       // sanc: reglas de suspensión (ver SANC_DEF); si falta, se usa el acuerdo del comité
       format: 'liga',      // liga | grupos | elim
       ligaFinal: 0,        // 0 = gana la tabla, 2 = final, 4 = semifinales
@@ -172,7 +172,8 @@ const signedIn = () => isAdmin() || isRef();
 // Entrada fija de capitanes (sin botón público): /capitan → ingreso con el código de acceso
 const CAP_URL = /\/capitan\/?$/.test(location.pathname);
 const ADMIN_URL = /\/admin\/?$/.test(location.pathname) || /(^|[?&#])admin(\b|$)/.test(location.search + location.hash);
-const showAccess = () => signedIn() || ADMIN_URL;
+// La pestaña Ingresar aparece en /admin y /capitan, con sesión de organizador o árbitro, o si el representante ya ingresó en este teléfono
+const showAccess = () => signedIn() || ADMIN_URL || CAP_URL || !!capAuth;
 function setAuth(a) {
   auth = a;
   try { if (a) localStorage.setItem(AUTH_KEY, JSON.stringify(a)); else localStorage.removeItem(AUTH_KEY); } catch (e) { /* nada */ }
@@ -400,7 +401,8 @@ function buildKO(seeds, groupOf, slots) {
   };
   let round = 1;
   while (prev.length > 1) {
-    const name = roundName(prev.length);
+    // Primera ronda con pases directos (los 1° esperan): el reglamento la llama "Clasificación"
+    const name = round === 1 && prev.some((x) => !x) ? 'Clasificación' : roundName(prev.length);
     const pairs = prev.length / 2;
     const next = [];
     let k = 0;
@@ -838,7 +840,7 @@ function featureMatch(m, title) {
       ${live || done ? `<div class="vs-score">${m.hs} - ${m.as}</div>` : '<div class="vs-score vs">VS</div>'}
       ${side(m.away, m.srcA)}</div>
     <div class="feature-meta">
-      ${live ? `<span class="live-clock" data-clock="${m.id}"></span><span>de ${m.duration} min${m.added ? ` +${m.added}'` : ''}</span>` : `<span>📅 ${esc(whenText(m))}</span>`}
+      ${live ? `<span class="live-clock" data-clock="${m.id}"></span><span>de ${periodLen(m)} min${m.added ? ` +${m.added}'` : ''}</span>` : `<span>📅 ${esc(whenText(m))}</span>`}
       ${m.field ? `<span>📍 Cancha ${esc(m.field)}</span>` : ''}
     </div>
     ${!live && iso ? `<span class="countdown" data-countdown="${iso}"></span>` : ''}
@@ -976,7 +978,11 @@ function livePhase(m) {
   if (inBreak(m)) return 'Descanso';
   if ((m.shoot || []).length) return 'Penales';
   const last = periodOf(m) >= halvesOf(m), st = clockState(m);
-  if (last && st.phase === 'over' && !m.runAt) return needsPens(m) ? 'Penales' : 'Final del partido';
+  if (inExtra(m)) {
+    if (m.etDone) return needsPens(m) ? 'Penales' : 'Final del partido';
+    return periodName(m) === '1er tiempo extra' ? 'Tiempo extra 1' : 'Tiempo extra 2';
+  }
+  if (last && st.phase === 'over' && !m.runAt) return needsExtra(m) ? 'Tiempo extra' : needsPens(m) ? 'Penales' : 'Final del partido';
   return halvesOf(m) > 1 ? (periodOf(m) === 1 ? '1er tiempo' : '2º tiempo') : 'En juego';
 }
 /** Texto corto en vivo: "1T 12'", "2T 41'", "Descanso", "Penales 4-3". */
@@ -984,7 +990,8 @@ function liveText(m) {
   const ph = livePhase(m);
   if (ph === 'Descanso' || ph === 'Final del partido') return ph;
   if (ph === 'Penales') return (m.ph != null || (m.shoot || []).length) ? `Penales ${m.ph || 0}-${m.pa || 0}` : 'Penales';
-  return (ph === '1er tiempo' ? '1T ' : ph === '2º tiempo' ? '2T ' : '') + minuteText(m);
+  if (ph === 'Tiempo extra') return ph;
+  return (ph === '1er tiempo' ? '1T ' : ph === '2º tiempo' ? '2T ' : ph === 'Tiempo extra 1' ? 'TE1 ' : ph === 'Tiempo extra 2' ? 'TE2 ' : '') + minuteText(m);
 }
 function tickLive() {
   document.querySelectorAll('[data-clock]').forEach((el) => {
@@ -993,9 +1000,9 @@ function tickLive() {
     if (inBreak(m)) { el.textContent = '☕ Descanso'; el.classList.remove('over'); return; }
     if (livePhase(m) === 'Penales') { el.textContent = '🥅 ' + liveText(m); el.classList.remove('over'); return; }
     const st = clockState(m);
-    const pre = halvesOf(m) > 1 ? (periodOf(m) === 1 ? '1T ' : '2T ') : '';
+    const pre = inExtra(m) ? (periodName(m) === '1er tiempo extra' ? 'TE1 ' : 'TE2 ') : halvesOf(m) > 1 ? (periodOf(m) === 1 ? '1T ' : '2T ') : '';
     el.textContent = pre + (st.phase === 'reg' ? '⏱ ' + fmtClock(st.ms)
-      : st.phase === 'add' ? `⏱ ${m.duration}:00 + ${fmtClock(st.extra)} (agregado +${m.added}')`
+      : st.phase === 'add' ? `⏱ ${periodLen(m)}:00 + ${fmtClock(st.extra)} (agregado +${m.added}')`
         : `⏱ ${minuteText(m)} · tiempo cumplido`);
     el.classList.toggle('over', st.phase === 'over');
   });
@@ -1142,8 +1149,26 @@ function formatPreview() {
 }
 
 /** Formato acordado por el comité para el Campeonato Perquín 2026. */
-const COMITE_FORMAT = { format: 'grupos', nGroups: 2, legs: 2, perGroup: 2, koPairing: 'cruzado', koLegs: 2 };
-const isComiteFormat = (c) => Object.entries(COMITE_FORMAT).every(([k, v]) => String(c[k]) === String(v));
+/** Formatos del reglamento 26/27. Desempate en la tabla: diferencia de goles. */
+const REG_FORMATS = {
+  libre: { title: 'Libre', text: '2 grupos a dos vueltas; clasifican 3 por grupo: el 1° va directo a semifinal y 2°A vs 3°B, 2°B vs 3°A juegan la clasificación; series de ida y vuelta por puntos (empate: 2 tiempos extra y penales)',
+    cfg: { format: 'grupos', nGroups: 2, legs: 2, perGroup: 3, koPairing: 'cruzado', koLegs: 2, tiebreak: 'dg' } },
+  grupo: { title: 'Femenino y Juvenil', text: 'un grupo, todos contra todos a dos vueltas; clasifican 4: semifinales 1° vs 4° y 2° vs 3°, de ida y vuelta por puntos (sin gol de diferencia)',
+    cfg: { format: 'liga', legs: 2, ligaFinal: 4, koPairing: 'ranking', koLegs: 2, tiebreak: 'dg' } },
+};
+/** Formato que corresponde a la categoría según su nombre (Femenino/Juvenil = un grupo; las demás = Libre). */
+const regFormatKey = (name) => (/femen|juven/i.test(name || '') ? 'grupo' : 'libre');
+const isRegFormat = (c, k) => Object.entries(REG_FORMATS[k].cfg).every(([x, v]) => String(c[x]) === String(v));
+/** Botones con los formatos del reglamento (se recomienda el de la categoría). */
+function regFormatsHTML(c) {
+  const rec = regFormatKey(catName(S.cat));
+  const on = Object.keys(REG_FORMATS).find((k) => isRegFormat(c, k));
+  if (on) return `<div class="note">✅ Formato del reglamento 26/27 · <b>${REG_FORMATS[on].title}</b>: ${REG_FORMATS[on].text}.${on !== rec ? `<br>⚠️ Para ${esc(catName(S.cat))} el reglamento indica el formato de <b>${REG_FORMATS[rec].title}</b>.` : ''}</div>`;
+  return `<div class="card" style="padding:12px;margin:6px 0">
+    <b>📋 Formato del reglamento 26/27</b>
+    ${['libre', 'grupo'].map((k) => `<button class="btn ${k === rec ? '' : 'ghost'} block sm" data-a="formatComite" data-k="${k}" style="margin-top:8px;text-align:left;white-space:normal">${k === rec ? '⭐ ' : ''}<b>${REG_FORMATS[k].title}:</b> ${REG_FORMATS[k].text}</button>`).join('')}
+  </div>`;
+}
 function drawSetupHTML() {
   const t = T(), c = t.config, n = t.teams.length;
   let h = `<h1>Sorteo ${catName(S.cat)}</h1>
@@ -1154,8 +1179,7 @@ function drawSetupHTML() {
     ${optRadio('format', 'elim', c.format, 'Eliminación directa', 'Llave de eliminación desde el inicio.')}
     ${optRadio('format', 'manual', c.format, 'Partidos a elección', 'Ustedes eligen quién juega contra quién (la app sugiere cruces parejos). Tabla por puntos.')}
     <button class="btn ghost block sm" data-a="openCompare" style="margin:4px 0 6px">🧮 Comparar formatos según la cantidad de equipos</button>
-    ${isComiteFormat(c) ? '<div class="note">✅ Formato acordado por el comité: 2 grupos a dos vueltas, clasifican 2 por grupo, semifinales cruzadas y final a ida y vuelta por puntos.</div>'
-      : '<button class="btn block sm" data-a="formatComite" style="margin:0 0 6px">📋 Usar formato del comité (2 grupos, dos vueltas, finales ida y vuelta por puntos)</button>'}`;
+    ${regFormatsHTML(c)}`;
   if (c.format === 'liga' || c.format === 'grupos') {
     h += `<h3>Vueltas</h3>
       ${optRadio('legs', 1, legsOf(c), 'Una vuelta', 'Cada equipo enfrenta una vez a los de su grupo')}
@@ -1532,9 +1556,30 @@ function installCard() {
   </div>`;
 }
 
+/** Quién ingresa en el panel: organizador/árbitro (usuario y contraseña) o representante de equipo (código de acceso). */
+let loginAs = CAP_URL ? 'rep' : 'org';
 function loginHTML() {
   const setup = sync.needSetup;
-  return `<h1>${setup ? 'Crear organizador' : 'Ingreso de organizadores'}</h1>
+  const seg = setup || sync.mode === 'local' ? '' : `<div class="seg2">
+      <button data-a="loginAs" data-v="org" class="${loginAs === 'org' ? 'on' : ''}">🧑‍💼 Organizador / Árbitro</button>
+      <button data-a="loginAs" data-v="rep" class="${loginAs === 'rep' ? 'on' : ''}">🛡️ Representante de equipo</button>
+    </div>`;
+  if (!setup && loginAs === 'rep' && sync.mode !== 'local') {
+    return `<h1>Ingresar</h1>${seg}
+  <div class="card">
+    ${capAuth ? `<div class="note" style="margin-top:0">Ya ingresó en este teléfono como <b>${esc(capAuth.name || 'su equipo')}</b>.</div>
+      <button class="btn block" data-a="capOpen">🔑 Abrir mi inscripción</button>
+      <p class="muted" style="font-size:14px">¿Es otro equipo? Escriba su código abajo.</p>` : `<p class="muted" style="font-size:14px;margin-top:0">Escriba el <b>código de acceso</b> que le dio la organización. Es lo único que necesita para inscribir y administrar a los jugadores de su equipo.</p>`}
+    <form id="repLoginForm" autocomplete="off">
+      <label class="fl">Código de acceso<input id="r-code" maxlength="12" autocapitalize="characters" spellcheck="false" placeholder="Ej: K7P2-QX9M" required></label>
+      <div style="height:12px"></div>
+      <button class="btn block${capAuth ? ' ghost' : ''}" type="submit">Entrar</button>
+    </form>
+    <p class="muted" style="font-size:13px;margin-bottom:0">¿Perdió su código? Pídalo a la organización.</p>
+  </div>
+  ${installCard()}`;
+  }
+  return `<h1>${setup ? 'Crear organizador' : 'Ingresar'}</h1>${seg}
   <div class="card">
     <p class="muted" style="font-size:14px;margin-top:0">${setup
     ? 'Aún no hay organizadores. Cree la cuenta principal; luego podrá agregar a los demás organizadores.'
@@ -1600,7 +1645,9 @@ function matchRulesCard(c) {
       <label class="fl">Espera después de la hora${sel('waitMin', [0, 5, 10, 15, 20, 30], (v) => (v ? `${v} minutos` : 'Sin espera'))}</label>
       <label class="fl">Mínimo para iniciar${sel('minStart', [1, 2, 3, 4, 5], (v) => `${v} jugadores`)}</label>
       <label class="fl">Tarjeta blanca${sel('whiteMin', [1, 2, 3, 5], (v) => `${v} minutos fuera`)}</label>
-      <label class="fl">W.O. (no se presentó)${sel('woGoals', [1, 2, 3], (v) => `gana ${v}-0`)}</label>
+      <label class="fl">W.O. o default${sel('woGoals', [1, 2, 3], (v) => `gana ${v}-0`)}</label>
+      <label class="fl">Tiempo extra <small>(serie empatada)</small>${sel('extraMin', [0, 5, 10, 15], (v) => (v ? `2 tiempos de ${v} min` : 'Sin tiempo extra (penales)'))}</label>
+      <label class="fl">Tiempo extra en${sel('extraAll', [0, 1], (v) => (v ? 'Todas las series' : 'Solo la clasificación (reglamento)'))}</label>
     </div>
     <small>El partido valida la presentación de jugadores, no deja iniciar con menos del mínimo y solo permite declarar W.O. pasada la espera. Un partido ya iniciado conserva sus tiempos.</small>
     ${matchAgreed(c) ? '' : `<div class="note warn" style="margin-top:8px">⚠️ Acuerdo del comité: ${MATCH_AGREE.halves} tiempos de ${MATCH_AGREE.duration} minutos, descanso de ${MATCH_AGREE.breakMin}, espera de ${MATCH_AGREE.waitMin}, mínimo ${MATCH_AGREE.minStart} jugadores, blanca ${MATCH_AGREE.whiteMin} minutos, W.O. ${MATCH_AGREE.woGoals}-0.
@@ -1623,8 +1670,8 @@ function sancConfigHTML(c) {
       <label class="fl">Roja con agresión${opts('agg', n)}</label>
       <label class="fl">Amarillas acumuladas <small>(en distintos partidos)</small>${opts('yl', [0, 2, 3, 4, 5])}</label>
     </div>
-    ${changed ? `<div class="note warn" style="margin-top:8px">⚠️ Distinto del acuerdo del comité (2 amarillas: 1 · amarilla + roja: 2 · roja: 3 · agresión: todo el torneo · sin acumulación).
-      <div style="margin-top:8px"><button class="btn sm ghost" data-a="sancDefault">Volver al acuerdo del comité</button></div></div>` : ''}`;
+    ${changed ? `<div class="note warn" style="margin-top:8px">⚠️ Distinto del reglamento 26/27 (2 amarillas + roja: 1 · amarilla + roja: 2 · roja directa: 5 · agresión: todo el campeonato · sin acumulación).
+      <div style="margin-top:8px"><button class="btn sm ghost" data-a="sancDefault">Volver al reglamento</button></div></div>` : ''}`;
 }
 /** Partidos asignados al árbitro (en todas las categorías del torneo). */
 function myMatches() {
@@ -2115,17 +2162,24 @@ const serverNow = () => Date.now() + (sync.skew || 0);
 
 /* ---- Reglas del día de partido (por categoría). Acuerdo del comité: 2 tiempos de 30, descanso de 5,
    espera de 15 minutos, mínimo 3 jugadores para iniciar, blanca = 2 minutos fuera, W.O. 2-0. ---- */
-const MATCH_AGREE = { halves: 2, duration: 30, breakMin: 5, waitMin: 15, minStart: 3, whiteMin: 2, woGoals: 2 };
+const MATCH_AGREE = { halves: 2, duration: 30, breakMin: 5, waitMin: 15, minStart: 3, whiteMin: 2, woGoals: 2, extraMin: 5, extraAll: 0 };
 /** Reglas del partido de la categoría (rules.js, compartidas con el servidor). */
 const matchRules = (c = T().config) => Rules.matchRules(c);
 const matchAgreed = (c = T().config) => { const r = matchRules(c); return Object.keys(MATCH_AGREE).every((k) => Number(r[k]) === MATCH_AGREE[k]); };
 const halvesOf = (m) => m.halves || 1;
 const periodOf = (m) => m.period || 1;
 const inBreak = (m) => !!m.breakAt;
-/** Tiempo jugado en total (1er tiempo + lo que va del 2º): sirve para la tarjeta blanca. */
-const playMs = (m) => (periodOf(m) === 2 && m.h1 ? m.h1.elapsed : 0) + elapsedMs(m);
-/** Minuto del partido para goles y tarjetas (en el 2º tiempo sigue contando: 31', 32'…). */
-const matchMinute = (m) => (periodOf(m) === 2 ? m.duration : 0) + Math.floor(elapsedMs(m) / 60000) + 1;
+/** ¿Está en tiempo extra? (periodos después de los tiempos reglamentarios) */
+const inExtra = (m) => periodOf(m) > halvesOf(m);
+/** Minutos del periodo actual: los reglamentarios o los de cada tiempo extra. */
+const periodLen = (m) => (inExtra(m) ? m.extraMin || 5 : m.duration);
+/** Minutos jugados antes del periodo actual (para que el minuto siga: 31', 61', 66'…). */
+const periodBase = (m) => { const p = periodOf(m), h = halvesOf(m); return p <= h ? (p - 1) * m.duration : h * m.duration + (p - h - 1) * (m.extraMin || 5); };
+/** Tiempo jugado en total (periodos anteriores + lo que va del actual): sirve para la tarjeta blanca. */
+const playMs = (m) => (m.prevMs != null ? m.prevMs : periodOf(m) === 2 && m.h1 ? m.h1.elapsed : 0) + elapsedMs(m);
+/** Minuto del partido para goles y tarjetas (sigue contando: 31' en el 2º tiempo, 61' en el tiempo extra…). */
+const matchMinute = (m) => periodBase(m) + Math.floor(elapsedMs(m) / 60000) + 1;
+const needsExtra = (m, t = T()) => Rules.needsExtra(t, m);
 /** Hora programada, en la hora de El Salvador (rules.js: igual en el teléfono y en el servidor). */
 const schedAt = Rules.schedAt;
 /** Jugadores presentes de un equipo (null = aún no se pasó lista). */
@@ -2147,7 +2201,7 @@ const fmtClock = (ms) => { const s = Math.floor(ms / 1000); return `${String(Mat
 
 /** Estado del reloj: normal, en tiempo agregado o tiempo cumplido. */
 function clockState(m) {
-  const ms = elapsedMs(m), reg = m.duration * 60000, add = (m.added || 0) * 60000;
+  const ms = elapsedMs(m), reg = periodLen(m) * 60000, add = (m.added || 0) * 60000;
   if (ms < reg) return { phase: 'reg', ms };
   if (add && ms < reg + add) return { phase: 'add', ms, extra: ms - reg };
   return { phase: 'over', ms, extra: ms - reg };
@@ -2155,12 +2209,12 @@ function clockState(m) {
 /** Minuto para mostrar: 13', 20+2', 20'+ (en el 2º tiempo continúa: 31', 60+2'). En el descanso: "Descanso". */
 function minuteText(m) {
   if (inBreak(m)) return 'Descanso';
-  const st = clockState(m), base = (periodOf(m) - 1) * m.duration, d = base + m.duration;
+  const st = clockState(m), base = periodBase(m), d = base + periodLen(m);
   if (st.phase === 'reg') return base + Math.floor(st.ms / 60000) + 1 + "'";
   if (st.phase === 'add') return `${d}+${Math.floor(st.extra / 60000) + 1}'`;
   return m.added ? `${d}+${m.added}'` : d + "'+";
 }
-const periodName = (m) => (halvesOf(m) < 2 ? '' : periodOf(m) === 1 ? '1er tiempo' : '2º tiempo');
+const periodName = (m) => (inExtra(m) ? (periodOf(m) - halvesOf(m) === 1 ? '1er tiempo extra' : '2º tiempo extra') : halvesOf(m) < 2 ? '' : periodOf(m) === 1 ? '1er tiempo' : '2º tiempo');
 const breakLeft = (m) => (m.breakMin || 5) * 60000 - (Date.now() - m.breakAt);
 
 function updateClock() {
@@ -2197,10 +2251,10 @@ function updateClock() {
         : m.runAt ? 'En juego' : m.elapsed ? 'Pausado' : 'Sin iniciar');
   }
   if (!m.runAt || !canEditMatch(m)) return; // avisos de tiempo: organizador o árbitro del partido
-  if (st.ms >= m.duration * 60000 && !m.alerted) {
+  if (st.ms >= periodLen(m) * 60000 && !m.alerted) {
     m.alerted = true; save();
     if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 600]);
-    toast(`⏰ Se cumplieron los ${m.duration} minutos${pn ? ' del ' + periodName(m) : ''}${m.added ? ` · +${m.added}' de agregado` : ' · ¿agregar tiempo?'}`);
+    toast(`⏰ Se cumplieron los ${periodLen(m)} minutos${pn ? ' del ' + periodName(m) : ''}${m.added ? ` · +${m.added}' de agregado` : ' · ¿agregar tiempo?'}`);
   }
   if (m.added && st.phase === 'over' && !m.alertedAdd) {
     m.alertedAdd = true; save();
@@ -2354,7 +2408,14 @@ function matchHTML(m) {
     let btns;
     if (inBreak(m)) btns = `<button class="btn sm" data-a="secondHalf">▶ Iniciar 2º tiempo</button>`;
     else if (running) btns = `<button class="btn ghost sm" data-a="pause">⏸ Pausar</button>${two && periodOf(m) === 1 ? `<button class="btn ghost sm" data-a="endHalf">☕ Fin del 1er tiempo (descanso)</button>` : ''}`;
-    else btns = `<button class="btn sm" data-a="start" ${ready ? '' : 'disabled'}>▶ ${m.status === 'pend' ? 'Iniciar partido' : m.elapsed ? 'Reanudar' : 'Iniciar'}</button>${two && periodOf(m) === 1 && m.status === 'live' ? `<button class="btn ghost sm" data-a="endHalf">☕ Fin del 1er tiempo (descanso)</button>` : ''}`;
+    else btns = `<button class="btn sm" data-a="start" ${ready && !m.etDone ? '' : 'disabled'}>▶ ${m.status === 'pend' ? 'Iniciar partido' : m.elapsed ? 'Reanudar' : 'Iniciar'}</button>${two && periodOf(m) === 1 && m.status === 'live' ? `<button class="btn ghost sm" data-a="endHalf">☕ Fin del 1er tiempo (descanso)</button>` : ''}`;
+    // Tiempo extra (reglamento: serie de clasificación empatada en puntos al final del segundo partido)
+    if (ctl && m.status === 'live' && !inBreak(m)) {
+      const R = matchRules();
+      if (!inExtra(m) && periodOf(m) >= halvesOf(m) && needsExtra(m)) btns += `<button class="btn sm" data-a="extraStart">⏱ Tiempo extra (2 × ${R.extraMin}')</button>`;
+      else if (inExtra(m) && periodOf(m) - halvesOf(m) === 1) btns += `<button class="btn ghost sm" data-a="extraNext">▶ 2º tiempo extra</button>`;
+      else if (inExtra(m) && !m.etDone) btns += `<button class="btn ghost sm" data-a="extraEnd">🏁 Terminar tiempo extra</button>`;
+    }
     h += `<div class="timer">
       <div><div class="clock" id="clock">00:00</div><small id="clock-lab">${inBreak(m) ? 'Descanso' : pLab + (running ? 'En juego' : m.elapsed ? 'Pausado' : 'Sin iniciar')}</small></div>
       ${ctl ? `<div class="dur">${two ? 'Cada tiempo' : 'Tiempo'}${adm ? `<input type="number" inputmode="numeric" min="1" id="m-dur" value="${m.duration}">min` : ` ${m.duration} min`}</div>
@@ -2368,10 +2429,10 @@ function matchHTML(m) {
           <button class="btn ghost sm" data-a="addTime" data-n="3">+3'</button>
           <button class="btn ghost sm" data-a="addTime" data-n="5">+5'</button>
         </span>
-      </div>`}` : `<div class="dur">${inBreak(m) ? `Descanso de ${m.breakMin || 5} min` : `${two ? `${periodName(m) || '1er tiempo'} · ` : ''}de ${m.duration} min`}${m.added ? ` <b>+${m.added}'</b>` : ''}</div>`}</div>`;
+      </div>`}` : `<div class="dur">${inBreak(m) ? `Descanso de ${m.breakMin || 5} min` : `${two || inExtra(m) ? `${periodName(m) || '1er tiempo'} · ` : ''}de ${periodLen(m)} min`}${m.added ? ` <b>+${m.added}'</b>` : ''}</div>`}</div>`;
   } else if (done && !m.wo) {
     const two = halvesOf(m) > 1;
-    h += `<p class="muted" style="text-align:center;margin:0">Partido finalizado · ${two ? `2 tiempos de ${m.duration} min` : `${m.duration} min`}${m.h1 && m.h1.added ? ` · 1T +${m.h1.added}'` : ''}${m.added ? ` · ${two ? '2T ' : ''}+${m.added}' agregado` : ''}</p>`;
+    h += `<p class="muted" style="text-align:center;margin:0">Partido finalizado · ${two ? `2 tiempos de ${m.duration} min` : `${m.duration} min`}${m.extraMin && m.prevMs != null && inExtra(m) ? ` + 2 tiempos extra de ${m.extraMin} min` : ''}${m.h1 && m.h1.added ? ` · 1T +${m.h1.added}'` : ''}${m.added ? ` · ${two ? '2T ' : ''}+${m.added}' agregado` : ''}</p>`;
   }
 
   if (isKO && ready && needsPens(m) && (edit || m.ph != null)) {
@@ -2441,6 +2502,7 @@ function finishMatch() {
     const ida = mById(m.tieOf);
     if (!ida || ida.status !== 'done') return toast('Primero finalice el partido de ida de esta serie');
   }
+  if (needsExtra(m)) return toast('La serie está empatada en puntos: según el reglamento se juegan 2 tiempos extra antes de los penales');
   if (needsPens(m)) {
     const ph = $('#m-ph') ? $('#m-ph').value : '', pa = $('#m-pa') ? $('#m-pa').value : '';
     if (ph === '' || pa === '' || +ph === +pa) return toast(m.tieOf ? 'La serie quedó empatada en puntos: ingrese los penales' : 'En eliminación debe haber ganador: ingrese los penales');
@@ -2865,7 +2927,8 @@ function startSync() {
 // from = apertura (acuerdo: a partir del día 25) · changesLeg1 = altas y bajas durante toda la primera vuelta
 const INSC_DEF = { open: false, from: 0, until: 0, changesUntil: 0, changesLeg1: true, min: 5, max: 8 };
 /** local = solo jugadores del municipio. Por defecto todas las categorías menos Femenino (jugadoras libres). */
-const localDefault = (c) => !/femen/i.test((c && c.name) || '');
+/** Reglamento 26/27: todos deben pertenecer o vivir permanentemente en Perquín (todas las categorías). */
+const localDefault = () => true;
 const inscOf = (c = T()) => Object.assign({}, INSC_DEF, { local: localDefault(c) }, (c && c.config && c.config.insc) || {});
 /** Tamaño de equipo de una categoría (única regla: la de la inscripción). Titulares en cancha no puede pasar del máximo. */
 function teamSize(c = T()) {
@@ -3377,12 +3440,13 @@ function rulesHTML() {
 }
 
 /** Categorías del torneo que no tienen el tamaño de equipo acordado por el comité (5 a 8). */
-const offAgreement = () => Object.entries(CATS_()).filter(([, c]) => { const i = inscOf(c); return i.min !== INSC_DEF.min || i.max !== INSC_DEF.max; });
+/** Categorías que no cumplen el reglamento 26/27: de 5 a 8 jugadores y solo jugadores del municipio. */
+const offAgreement = () => Object.entries(CATS_()).filter(([, c]) => { const i = inscOf(c); return i.min !== INSC_DEF.min || i.max !== INSC_DEF.max || !i.local; });
 function inscAgreementNote() {
   const off = offAgreement();
   if (!off.length) return '';
-  return `<div class="note warn" style="margin-top:10px">⚠️ Acuerdo del comité: de <b>${INSC_DEF.min} a ${INSC_DEF.max}</b> jugadores por equipo. No lo cumplen: ${off.map(([, c]) => `${esc(c.name)} (${inscOf(c).min} a ${inscOf(c).max})`).join(', ')}.
-    <div style="margin-top:8px"><button class="btn sm" data-a="inscAgreement">Aplicar ${INSC_DEF.min} a ${INSC_DEF.max} en todas las categorías</button></div></div>`;
+  return `<div class="note warn" style="margin-top:10px">⚠️ Reglamento 26/27: de <b>${INSC_DEF.min} a ${INSC_DEF.max}</b> jugadores por equipo y <b>solo jugadores del municipio</b> en todas las categorías. No lo cumplen: ${off.map(([, c]) => { const i = inscOf(c); return `${esc(c.name)} (${i.min} a ${i.max}${i.local ? '' : ', abierta a otros municipios'})`; }).join(', ')}.
+    <div style="margin-top:8px"><button class="btn sm" data-a="inscAgreement">Aplicar el reglamento en todas las categorías</button></div></div>`;
 }
 /** Opción de municipio y tamaño de equipo: se usa siempre (formulario de equipos y sorteo), haya o no base de datos. */
 const inscSizeHTML = (cfg) => `<label class="opt ${cfg.local ? 'on' : ''}"><input type="checkbox" data-insc="local" ${cfg.local ? 'checked' : ''}><div><b>Solo jugadores del municipio</b><span>${cfg.local ? 'El capitán debe confirmar que sus jugadores pertenecen o viven permanentemente en el municipio.' : 'Categoría libre: se aceptan jugadores de otros municipios.'}</span></div></label>
@@ -3417,7 +3481,7 @@ function rulesCard() {
     <p class="muted" style="font-size:14px">Lo ven capitanes, jugadores y público con el botón “Reglamento”. Formato: <b># Título</b>, <b>- punto</b>, <b>1. punto numerado</b>. Se guarda al salir del cuadro.</p>
     <textarea id="t-rules" rows="10" maxlength="20000" placeholder="Escriba o pegue el reglamento…">${esc(rulesText(TOR()))}</textarea>
     <div class="row" style="margin-top:10px">
-      <button class="btn ghost sm" data-a="rulesTemplate">📄 Usar reglamento Perquín 2026</button>
+      <button class="btn ghost sm" data-a="rulesTemplate">📄 Usar reglamento Perquín 26/27</button>
       <button class="btn ghost sm" data-a="openRules">👁️ Ver</button>
     </div>
   </div>`;
@@ -3547,6 +3611,7 @@ const actions = {
     orgs = j; render(); toast('Usuario quitado');
   },
   // Siempre traer el estado actual (la organización pudo aprobar u observar mientras tanto)
+  loginAs: (d) => { loginAs = d.v === 'rep' ? 'rep' : 'org'; render(); },
   capOpen: () => { modal = { type: 'cap' }; if (capAuth) capReg = null; renderModal(); if (capAuth) capLoad(); },
   capSave: (d) => capSave(!!d.send),
   capBaja: (d) => capBaja(d.n),
@@ -3613,10 +3678,10 @@ const actions = {
       for (const tm of c.teams) if (tm.players.length > max || tm.players.length < min) big.push(`${tm.name} (${c.name}): ${tm.players.length}`);
       for (const r of inscList || []) if (r.tor === S.tor && r.cat === k && r.status !== 'rechazada' && !r.teamId && r.players.length > max) big.push(`inscripción de ${r.name} (${c.name}): ${r.players.length}`);
     }
-    const ok = await ask(`Se aplicará de ${min} a ${max} jugadores por equipo en: ${off.map(([, c]) => c.name).join(', ')}.${big.length ? `\n\n⚠️ Estos equipos quedan fuera del rango y deberán ajustar su lista (no se borra a nadie):\n• ${big.join('\n• ')}` : ''}`, { title: 'Acuerdo del comité', ok: 'Aplicar' });
+    const ok = await ask(`Se aplicará el reglamento 26/27 (de ${min} a ${max} jugadores por equipo y solo jugadores del municipio) en: ${off.map(([, c]) => c.name).join(', ')}.${big.length ? `\n\n⚠️ Estos equipos quedan fuera del rango y deberán ajustar su lista (no se borra a nadie):\n• ${big.join('\n• ')}` : ''}`, { title: 'Reglamento 26/27', ok: 'Aplicar' });
     if (!ok) return;
-    for (const [, c] of off) c.config.insc = Object.assign(inscOf(c), { min, max });
-    save(); render(); toast(`Aplicado: de ${min} a ${max} jugadores por equipo`);
+    for (const [, c] of off) c.config.insc = Object.assign(inscOf(c), { min, max, local: true });
+    save(); render(); toast(`Aplicado: de ${min} a ${max} jugadores, solo del municipio`);
   },
   inscUnban: async (d) => {
     const b = inscBans.find((x) => x.key === d.k);
@@ -3859,6 +3924,31 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     m.runAt = Date.now(); m.status = 'live';
     save(); renderModal();
   },
+  /* Tiempo extra: 2 tiempos de extraMin minutos; si sigue el empate, penales */
+  extraStart: async () => {
+    const m = editMatch(); if (!m || m.status !== 'live' || inExtra(m) || !needsExtra(m)) return;
+    const R = matchRules();
+    if (!(await ask(`La serie está empatada en puntos. Según el reglamento se juegan 2 tiempos extra de ${R.extraMin} minutos y, si persiste el empate, penales.`, { title: '⏱ Tiempo extra', ok: 'Iniciar tiempo extra' }))) return;
+    if (curMatch() !== m) return;
+    if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
+    const prev = (m.prevMs != null ? m.prevMs : periodOf(m) === 2 && m.h1 ? m.h1.elapsed : 0) + m.elapsed;
+    Object.assign(m, { prevMs: prev, period: halvesOf(m) + 1, extraMin: R.extraMin, elapsed: 0, added: 0, alerted: false, alertedAdd: false, runAt: Date.now() });
+    save(); renderModal(); toast('⏱ Comienza el 1er tiempo extra');
+  },
+  extraNext: () => {
+    const m = editMatch(); if (!m || !inExtra(m) || periodOf(m) - halvesOf(m) !== 1) return;
+    if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
+    Object.assign(m, { prevMs: (m.prevMs || 0) + m.elapsed, period: periodOf(m) + 1, elapsed: 0, added: 0, alerted: false, alertedAdd: false, runAt: Date.now() });
+    save(); renderModal(); toast('▶ Comienza el 2º tiempo extra');
+  },
+  extraEnd: async () => {
+    const m = editMatch(); if (!m || !inExtra(m) || m.etDone) return;
+    if (!(await ask('Termina el tiempo extra. Si la serie sigue empatada en puntos, se define por penales.', { title: '🏁 Fin del tiempo extra', ok: 'Terminar' }))) return;
+    if (curMatch() !== m) return;
+    if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
+    m.etDone = true;
+    save(); renderModal(); toast(needsPens(m) ? '🥅 Sigue el empate: penales' : 'Tiempo extra terminado: puede finalizar el partido');
+  },
   endHalf: async () => {
     const m = editMatch(); if (!m || m.status !== 'live' || halvesOf(m) < 2 || periodOf(m) !== 1 || inBreak(m)) return;
     if (!(await ask(`Termina el 1er tiempo (${minuteText(m)}). Empieza el descanso de ${m.breakMin || 5} minutos.`, { title: '☕ Fin del 1er tiempo', ok: 'Ir al descanso' }))) return;
@@ -3870,7 +3960,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
   },
   secondHalf: () => {
     const m = editMatch(); if (!m || !inBreak(m)) return;
-    Object.assign(m, { period: 2, elapsed: 0, added: 0, alerted: false, alertedAdd: false, breakAt: null, runAt: Date.now() });
+    Object.assign(m, { period: 2, prevMs: m.h1 ? m.h1.elapsed : 0, elapsed: 0, added: 0, alerted: false, alertedAdd: false, breakAt: null, runAt: Date.now() });
     save(); renderModal(); toast('▶ Comienza el 2º tiempo');
   },
   /* Equipo que no se presentó: después de la espera reglamentaria */
@@ -4013,15 +4103,15 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     pend.forEach((m) => { m.duration = duration; });
     save(); render(); toast('Reglas del partido según el acuerdo del comité');
   },
-  formatComite: () => {
+  formatComite: (d) => {
     if (!isAdmin() || T().stage !== 'inscripcion') return;
-    Object.assign(T().config, COMITE_FORMAT);
-    save(); render(); toast('Formato del comité aplicado. Revise y realice el sorteo.');
+    Object.assign(T().config, REG_FORMATS[d && d.k === 'grupo' ? 'grupo' : d && d.k === 'libre' ? 'libre' : regFormatKey(catName(S.cat))].cfg);
+    save(); render(); toast('Formato del reglamento 26/27 aplicado. Revise y realice el sorteo.');
   },
   sancDefault: () => {
     if (!isAdmin()) return;
     T().config.sanc = Object.assign({}, SANC_DEF);
-    save(); render(); toast('Sanciones según el acuerdo del comité');
+    save(); render(); toast('Sanciones según el reglamento 26/27');
   },
   finish: () => finishMatch(),
   reopen: () => reopenMatch(),
@@ -4211,10 +4301,10 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
 };
 
 const PUBLIC_ACTIONS = new Set(['cat', 'tab', 'close', 'view', 'viewTeam', 'viewTeamCat', 'openMatch', 'syncInfo', 'syncNow', 'install', 'openTorneos', 'switchTorneo', 'theme', 'share', 'scrollRow', 'openCompare',
-  'capOpen', 'capSave', 'capBaja', 'capLogout', 'openRules', 'crestRandom', 'crestNone', 'crestPreset', 'crestSet']);
+  'loginAs', 'capOpen', 'capSave', 'capBaja', 'capLogout', 'openRules', 'crestRandom', 'crestNone', 'crestPreset', 'crestSet']);
 /** Acciones del árbitro (cada una revisa además que sea SU partido: editMatch). */
 const REF_ACTIONS = new Set(['openMyMatch', 'addOnField', 'changePass', 'logout', 'goal', 'goalPick', 'goalCancel', 'goalMode', 'scorer', 'penMissDel', 'present', 'presentAll',
-  'start', 'pause', 'addTime', 'endHalf', 'secondHalf', 'wo', 'kick', 'kickUndo', 'card', 'delCard', 'finish']);
+  'start', 'pause', 'addTime', 'endHalf', 'secondHalf', 'extraStart', 'extraNext', 'extraEnd', 'wo', 'kick', 'kickUndo', 'card', 'delCard', 'finish']);
 
 document.addEventListener('submit', async (e) => {
   if (e.target.id === 'loginForm') { e.preventDefault(); return doLogin(); }
@@ -4231,6 +4321,27 @@ document.addEventListener('submit', async (e) => {
     return;
   }
   if (e.target.id === 'capInvForm') { e.preventDefault(); return checkInvite($('#ci-code').value); }
+  // Representante desde el panel Ingresar: el mismo código de acceso abre su inscripción
+  if (e.target.id === 'repLoginForm') {
+    e.preventDefault();
+    const c = String($('#r-code').value).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (c.length !== 8) return toast('El código de acceso tiene 8 letras y números');
+    try {
+      const { status, j } = await inscCall({ action: 'checkInvite', invite: c });
+      if (status !== 200) return toast(j.error || 'Código de acceso no válido');
+      S.tab = 'equipos';
+      if (j.token && j.reg) {
+        setCap({ id: j.reg.id, token: j.token, name: j.reg.name }, j.reg);
+        modal = { type: 'cap' }; toast(`👋 ${j.reg.name}`);
+      } else {
+        // Invitación antigua sin usar: formulario para crear la inscripción
+        if (capAuth) setCap(null);
+        modal = { type: 'cap', inv: j, invCode: c };
+      }
+      render(); renderModal();
+    } catch (err) { toast('Sin conexión. Intente de nuevo.'); }
+    return;
+  }
   if (e.target.id === 'capLoginForm') {
     e.preventDefault();
     try {
@@ -4441,7 +4552,11 @@ startSync();
 // Enlace de invitación para capitanes: /?i=XXXX-XXXX
 (() => {
   const code = new URLSearchParams(location.search).get('i');
-  if (!code && CAP_URL) { S.tab = 'equipos'; render(); actions.capOpen(); return; } // con sesión guardada abre su inscripción
+  // /capitan: con sesión guardada abre su inscripción; si no, el panel Ingresar en "Representante de equipo"
+  if (!code && CAP_URL) {
+    if (capAuth) { S.tab = 'equipos'; render(); actions.capOpen(); } else if (!signedIn()) { S.tab = 'ajustes'; render(); }
+    return;
+  }
   if (!code) return;
   try { history.replaceState(null, '', location.pathname); } catch (e) { /* nada */ }
   S.tab = 'equipos'; render();

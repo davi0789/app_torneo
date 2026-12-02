@@ -6,7 +6,8 @@ const Rules = require('../rules.js');
 
 /** Campos del partido que maneja el árbitro (todo lo demás debe quedar igual). */
 const REF_FIELDS = new Set(['hs', 'as', 'goals', 'cards', 'penMiss', 'shoot', 'ph', 'pa', 'status', 'runAt', 'elapsed', 'added',
-  'alerted', 'alertedAdd', 'period', 'halves', 'breakAt', 'breakMin', 'h1', 'present', 'startedWith', 'startedAt', 'wo', 'woAt', 'woBy', 'woNote']);
+  'alerted', 'alertedAdd', 'period', 'halves', 'breakAt', 'breakMin', 'h1', 'present', 'startedWith', 'startedAt', 'wo', 'woAt', 'woBy', 'woNote',
+  'prevMs', 'extraMin', 'etDone']);
 // Comparación sin importar el orden de los campos (null y sin valor cuentan igual)
 const same = (a, b) => Rules.stable(a) === Rules.stable(b);
 const fail = (res, code, error, extra) => res.status(code).json({ error, ...extra });
@@ -55,7 +56,9 @@ function validate(t, cur, next, now) {
     const g = R.woGoals;
     const want = next.wo === 'both' ? [0, 0] : next.wo === cur.home ? [0, g] : [g, 0];
     if (next.hs !== want[0] || next.as !== want[1]) return `El W.O. es ${g}-0 para el equipo presente`;
-    if ((next.goals || []).length) return 'Un W.O. no lleva goles';
+    const win = next.wo === 'both' ? null : next.wo === cur.home ? cur.away : cur.home;
+    const gs = next.goals || [];
+    if (gs.length && (!win || gs.length !== g || gs.some((x) => x.team !== win || !x.forfeit || (x.pid && !isPlayer(win, x.pid))))) return 'Los goles del W.O. se anotan al jugador que designe el equipo presente';
     return '';
   }
   if (!next.wo && cur.wo) return 'Solo un organizador puede anular un W.O.';
@@ -93,6 +96,7 @@ function validate(t, cur, next, now) {
       const ida = Rules.mById(t, next.tieOf);
       if (!ida || ida.status !== 'done') return 'Primero debe finalizarse el partido de ida';
     }
+    if (Rules.needsExtra(t, next)) return 'La serie está empatada en puntos: faltan los 2 tiempos extra (reglamento)';
     if (Rules.needsPens(t, next)) {
       const ok = Number.isInteger(next.ph) && Number.isInteger(next.pa) && next.ph >= 0 && next.pa >= 0 && next.ph !== next.pa;
       if (!ok) return 'Hay que definir por penales: faltan los penales o están empatados';

@@ -42,7 +42,8 @@ function inscCfg(cat) {
     min: Math.max(1, Number(c.min) || 5),
     max: Math.max(1, Number(c.max) || 8),
     // Solo jugadores del municipio. Por defecto todas las categorías menos Femenino (jugadoras libres).
-    local: c.local != null ? !!c.local : !/femen/i.test((cat && cat.name) || ''),
+    // Reglamento 26/27: todos deben pertenecer o vivir permanentemente en el municipio (todas las categorías)
+    local: c.local != null ? !!c.local : true,
   };
 }
 /** regOpen: se pueden crear y enviar inscripciones. chOpen: altas y bajas de jugadores (regla compartida en rules.js). */

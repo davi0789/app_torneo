@@ -92,7 +92,7 @@
   /* ---- Sanciones (acuerdo del comité, editables por categoría) ----
      y2 = doble amarilla en el mismo partido · yr = amarilla + roja · r = roja directa · agg = roja con agresión
      (número de partidos o 'all' = todo el torneo) · yl = amarillas acumuladas en distintos partidos (0 = no aplica). */
-  const SANC_DEF = { y2: 1, yr: 2, r: 3, agg: 'all', yl: 0 };
+  const SANC_DEF = { y2: 1, yr: 2, r: 5, agg: 'all', yl: 0 }; // reglamento 26/27
   const sancRules = (c) => Object.assign({}, SANC_DEF, (c && c.sanc) || {});
   const sancN = (v) => (v === 'all' ? Infinity : Math.max(0, Math.round(Number(v)) || 0));
   const sancText = (n) => (n === Infinity ? 'todo el torneo' : n === 0 ? 'sin suspensión' : `${n} partido${n > 1 ? 's' : ''}`);
@@ -170,7 +170,9 @@
   /* ---- Día de partido ---- */
   /** Reglas del partido de la categoría. halves: si nunca se configuró, un solo tiempo (datos anteriores). */
   function matchRules(c) {
-    const r = Object.assign({ halves: 1, breakMin: 5, waitMin: 15, minStart: 3, whiteMin: 2, woGoals: 2 }, (c && c.match) || {});
+    // extraMin = minutos de cada uno de los 2 tiempos extra (0 = sin tiempo extra, directo a penales)
+    // extraAll = 1: tiempo extra en todas las series; 0: solo en la clasificación (reglamento 26/27)
+    const r = Object.assign({ halves: 1, breakMin: 5, waitMin: 15, minStart: 3, whiteMin: 2, woGoals: 2, extraMin: 5, extraAll: 0 }, (c && c.match) || {});
     r.duration = c && c.duration;
     return r;
   }
@@ -188,12 +190,27 @@
     const a = vuelta.home, b = vuelta.away; // en la vuelta, local = visitante de la ida
     return { ida, a, b, pa: (ida.status === 'done' ? legPts(ida, a) : 0) + legPts(vuelta, a), pb: (ida.status === 'done' ? legPts(ida, b) : 0) + legPts(vuelta, b) };
   }
-  /** ¿Este partido necesita penales para definirse? Único: empate. Vuelta de una serie: empate en puntos. */
+  /** ¿La serie (vista desde su partido de vuelta) está empatada en puntos con el marcador actual? */
+  function seriesTied(t, m) {
+    if (m.phase !== 'ko' || !m.tieOf) return false;
+    const s = seriesPts(t, m);
+    return !!s && s.ida.status === 'done' && s.pa === s.pb;
+  }
+  /**
+   * Reglamento 26/27: si la serie de clasificación termina empatada en puntos al final del segundo partido,
+   * se juegan dos tiempos extra y, si persiste el empate, penales. ¿Falta jugar el tiempo extra?
+   */
+  function needsExtra(t, m) {
+    if (!seriesTied(t, m) || m.etDone || m.wo || m.forfeit) return false;
+    const R = matchRules(t.config);
+    if (!(Number(R.extraMin) > 0)) return false;
+    return !!Number(R.extraAll) || /^Clasificación/.test(m.label || '');
+  }
+  /** ¿Este partido necesita penales para definirse? Único: empate. Vuelta de una serie: empate en puntos (después del tiempo extra, si corresponde). */
   function needsPens(t, m) {
     if (m.phase !== 'ko' || m.tieLeg === 1) return false;
     if (!m.tieOf) return m.hs === m.as;
-    const s = seriesPts(t, m);
-    return !!s && s.ida.status === 'done' && s.pa === s.pb;
+    return seriesTied(t, m) && !needsExtra(t, m);
   }
 
   /* ---- Inscripción: plazos ---- */
@@ -248,6 +265,7 @@
     const s = seriesPts(t, m);
     if (!s || s.ida.status !== 'done') return null;
     if (m.wo && m.wo !== 'both') return m.wo === m.home ? m.away : m.home; // no se presentó a la vuelta: pierde la serie
+    if (m.forfeit && m.forfeit.team) return m.forfeit.team === m.home ? m.away : m.home; // perdió la vuelta por default: pierde la serie
     if (s.pa !== s.pb) return s.pa > s.pb ? s.a : s.b;
     if (m.ph != null && m.pa != null && m.ph !== m.pa) return m.ph > m.pa ? m.home : m.away;
     return null;
@@ -283,7 +301,7 @@
   const api = {
     TZ, norm, nameWords, similarNames, teamOf, tname, playerOf, evKey, evName, mById, hash36, pidFor, ensurePlayerIds, pidByName, newPlayerId, normalizeCat, stable,
     SANC_DEF, sancRules, sancN, sancText, cardSanction, teamMatches, sanctionList, playedBetween, sancReason, suspendedIn,
-    matchRules, schedAt, presentOf, legPts, seriesPts, needsPens,
+    matchRules, schedAt, presentOf, legPts, seriesPts, seriesTied, needsExtra, needsPens,
     winner, loser, tieWinner, tieLoser, srcTeam, resetMatch, syncKO, firstLegDone, inscWindows,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
