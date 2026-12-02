@@ -2018,7 +2018,7 @@ function teamFormHTML(id) {
     n++;
     return `<div class="prow prow-cap" data-sub="${sub ? 1 : 0}" data-pid="${esc(p.id || '')}"><span class="pn">${n}</span>
       <input class="pl-name" data-pl autocomplete="off" placeholder="Nombre y apellido${req ? ' *' : ''}" value="${esc(p.name || '')}">
-      <input class="pl-num" type="number" inputmode="numeric" placeholder="N°" value="${esc(p.num ?? '')}">
+      <input class="pl-num" data-pl type="number" inputmode="numeric" min="0" max="99" placeholder="N°" value="${esc(p.num ?? '')}">
       <label class="pcap" title="Capitán del equipo"><input type="radio" name="f-cap" class="pl-cap" ${p.cap ? 'checked' : ''}> C</label>
       <div class="perr"></div></div>`;
   };
@@ -2088,15 +2088,20 @@ function checkPlayers() {
   checkPlayers.warns = 0;
   if (!modal || modal.type !== 'team') return 0;
   const idx = playerIndex(modal.id);
-  const seen = new Map();
+  const seen = new Map(), nums = new Map();
   let errors = 0, filled = 0;
   document.querySelectorAll('#f-players .prow').forEach((row) => {
     const inp = row.querySelector('.pl-name');
     const n = norm(inp.value);
+    const nb = row.querySelector('.pl-num').value.trim();
     let msg = '', warn = '';
     if (n) {
       filled++;
-      if (seen.has(n)) msg = `Repetido con el integrante ${seen.get(n)}`;
+      // Mismas reglas que la inscripción del capitán (api/insc.js): nombre y apellido, número de 0 a 99 sin repetir
+      if (!Rules.validPersonName(inp.value.trim().replace(/\s+/g, ' '))) msg = 'Escriba nombre y apellido (solo letras)';
+      else if (nb !== '' && !/^\d{1,2}$/.test(nb)) msg = 'El número de camisa debe ser de 0 a 99';
+      else if (nb !== '' && nums.has(String(+nb))) msg = `El número ${+nb} ya lo usa el integrante ${nums.get(String(+nb))}`;
+      else if (seen.has(n)) msg = `Repetido con el integrante ${seen.get(n)}`;
       else {
         seen.set(n, row.querySelector('.pn').textContent);
         // Puede ser otra persona con el mismo nombre: el organizador decide al guardar
@@ -2104,6 +2109,7 @@ function checkPlayers() {
         else if (idx.has(n)) warn = `⚠️ Mismo nombre que un jugador de ${idx.get(n)}. ¿Es otra persona?`;
         else { const sim = [...idx.keys()].find((k) => Rules.similarNames(n, k)); if (sim) warn = `⚠️ Nombre parecido a un jugador de ${idx.get(sim)}. ¿Es otra persona?`; }
       }
+      if (!msg && nb !== '') nums.set(String(+nb), row.querySelector('.pn').textContent);
     }
     row.classList.toggle('bad', !!msg);
     row.classList.toggle('warn', !msg && !!warn);
@@ -2125,11 +2131,12 @@ async function saveTeam() {
   if (!name) return toast('Escriba el nombre del equipo');
   const dup = t.teams.find((x) => x.id !== id && norm(x.name) === norm(name));
   if (dup) return toast(`Ya existe un equipo "${dup.name}" en ${catName(S.cat)}`);
-  if (checkPlayers() > 0) return toast('Hay integrantes repetidos (marcados en rojo)');
+  if (checkPlayers() > 0) return toast('Hay integrantes con errores (marcados en rojo)');
   const players = [];
   document.querySelectorAll('#f-players .prow').forEach((row) => {
     const pn = row.querySelector('.pl-name').value.trim().replace(/\s+/g, ' ');
-    const nb = row.querySelector('.pl-num').value.trim();
+    const raw = row.querySelector('.pl-num').value.trim();
+    const nb = raw === '' ? '' : String(+raw); // "07" se guarda como "7", igual que en la inscripción en línea
     const cap = row.querySelector('.pl-cap');
     if (pn) players.push({ name: pn, num: nb, sub: row.dataset.sub === '1', rowPid: row.dataset.pid || '', ...(cap && cap.checked ? { cap: true } : {}) });
   });
@@ -4587,7 +4594,9 @@ document.addEventListener('change', (e) => {
     return;
   }
   if (el.id === 'crestFile' && el.files[0]) {
-    crestFromFile(el.files[0]).then((img) => { modal.crest = { img }; updateCrestUI(); }).catch(() => toast('No se pudo leer la imagen'));
+    const file = el.files[0];
+    el.value = ''; // así se puede volver a elegir el mismo archivo (si no, el navegador no avisa del cambio)
+    crestFromFile(file).then((img) => { modal.crest = { img }; updateCrestUI(); }).catch(() => toast('No se pudo leer la imagen'));
     return;
   }
   if (el.dataset.cfg) {

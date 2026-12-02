@@ -101,7 +101,7 @@ function newCode(existing, len = 6) {
 
 /* ---------------- Validaciones ---------------- */
 const validTeamName = (n) => n.length >= 2 && n.length <= 40;
-const validPersonName = (n) => /^[\p{L} .'-]{5,60}$/u.test(n) && n.split(' ').filter((w) => w.replace(/[.'-]/g, '').length >= 2).length >= 2;
+const validPersonName = Rules.validPersonName;
 const validPhone = (p) => digits(p).length >= 8 && digits(p).length <= 15;
 /**
  * DUI opcional (00000000-0): sirve para distinguir a dos personas con el mismo nombre.
@@ -134,6 +134,9 @@ function cleanCrest(c) {
   for (const k of ['s', 'p', 'c1', 'c2', 'e', 'ce']) if (c[k] != null) o[k] = String(c[k]).slice(0, 20);
   return o;
 }
+// Se envió una imagen de logo pero no se puede guardar (muy pesada o formato no admitido)
+const badCrest = (c) => !!(c && typeof c === 'object' && (c.img || c.imgRef) && !cleanCrest(c));
+const BAD_CREST = 'No se pudo guardar el logo: la imagen es muy pesada o no es PNG, JPG o WEBP. Vuelva a elegirla desde la app';
 
 /**
  * Índice de jugadores ya inscritos en el mismo torneo: nombre → [{label, doc}] y documento → label.
@@ -400,6 +403,7 @@ module.exports = async function handler(req, res) {
           return fail(res, 403, sent ? chClosedMsg(win) : 'El plazo de inscripción ya cerró');
         }
 
+        if (badCrest(b.crest)) return fail(res, 400, BAD_CREST);
         const next = {
           name: fullEdit ? clean(b.name, 40) : reg.name,
           rep: cleanRep(b.rep), rep2: cleanRep(b.rep2),
@@ -620,6 +624,7 @@ module.exports = async function handler(req, res) {
         }
         if (reg.approvedAt && (reg.status === 'enviada' || reg.status === 'observada')) return fail(res, 409, 'El capitán tiene cambios pendientes de revisión. Apruébelos u obsérvelos antes de editar el equipo.');
         if (reg.status !== 'aprobada') return fail(res, 409, 'Esta inscripción no está aprobada');
+        if (badCrest(b.crest)) return fail(res, 400, BAD_CREST);
         const docs = new Map([...(reg.approvedPlayers || []), ...(reg.players || [])].map((p) => [norm(p.name), p.doc || '']));
         const nums = new Map((reg.players || []).map((p) => [norm(p.name), p.num]));
         const players = cleanPlayers(b.players).map((p) => ({ name: p.name, num: /^\d{1,2}$/.test(p.num) ? String(+p.num) : '', doc: docs.get(norm(p.name)) || '', ...(p.cap ? { cap: true } : {}) }));
@@ -666,6 +671,10 @@ module.exports = async function handler(req, res) {
 
     if (action === 'remove') {
       const id = String(b.id || '');
+      // Un equipo aprobado está en el torneo: se elimina desde el equipo ("Eliminar equipo"), que también cierra la inscripción
+      const raw = await redis(['HGET', K_INSC, id]);
+      const reg = raw ? JSON.parse(raw) : null;
+      if (reg && reg.approvedAt) return fail(res, 409, 'Este equipo ya fue aprobado: elimínelo desde el equipo (Equipos → editar → Eliminar equipo)');
       await redis(['HDEL', K_INSC, id]);
       // Su código de acceso deja de existir
       const gone = (await allInvites()).filter((i) => i.usedBy === id).map((i) => i.code);

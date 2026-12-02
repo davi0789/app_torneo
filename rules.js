@@ -39,6 +39,9 @@
     return i === s.length;
   }
 
+  /** Nombre de persona válido: solo letras, de 5 a 60, con al menos nombre y apellido. */
+  const validPersonName = (n) => /^[\p{L} .'-]{5,60}$/u.test(n) && n.split(' ').filter((w) => w.replace(/[.'-]/g, '').length >= 2).length >= 2;
+
   /* ---- Identificador fijo de cada jugador (calculado igual en todos los teléfonos y en el servidor) ---- */
   const hash36 = (s) => { let h = 5381; for (const ch of String(s)) h = ((h * 33) ^ ch.codePointAt(0)) >>> 0; return h.toString(36); };
   /**
@@ -299,7 +302,7 @@
   }
 
   const api = {
-    TZ, norm, nameWords, similarNames, teamOf, tname, playerOf, evKey, evName, mById, hash36, pidFor, ensurePlayerIds, pidByName, newPlayerId, normalizeCat, stable,
+    TZ, norm, nameWords, similarNames, validPersonName, teamOf, tname, playerOf, evKey, evName, mById, hash36, pidFor, ensurePlayerIds, pidByName, newPlayerId, normalizeCat, stable,
     SANC_DEF, sancRules, sancN, sancText, cardSanction, teamMatches, sanctionList, playedBetween, sancReason, suspendedIn,
     matchRules, schedAt, presentOf, legPts, seriesPts, seriesTied, needsExtra, needsPens,
     winner, loser, tieWinner, tieLoser, srcTeam, resetMatch, syncKO, firstLegDone, inscWindows,
