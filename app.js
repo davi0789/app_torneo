@@ -1642,15 +1642,14 @@ function torneoCard() {
     <label class="fl">Organizado por <small>(ONG, iglesia, comunidad, empresa…)</small><input id="t-org" maxlength="60" value="${esc(tor.org || '')}" placeholder="Ej: Iglesia San José"></label>
     <label class="fl">Contacto para el público <small>(opcional: teléfono, WhatsApp o correo)</small><input id="t-contact" maxlength="60" value="${esc(tor.contact || '')}" placeholder="Ej: 7777-7777"></label>
     <label class="fl">Titulares en cancha <small>(para todas las categorías)</small><input type="number" inputmode="numeric" min="1" max="30" data-tcfg="starters" value="${g.starters}"></label>
-    <label class="fl">Actualización del público <small>(teléfonos sin sesión)</small><select data-tcfg="pubRefresh">
-      <option value="0" ${!g.pubRefresh ? 'selected' : ''}>Manual: al abrir, al cambiar de sección o con ↻ (plan gratuito)</option>
-      <option value="60" ${Number(g.pubRefresh) === 60 ? 'selected' : ''}>Automática cada 60 s durante los partidos</option>
-      <option value="30" ${Number(g.pubRefresh) === 30 ? 'selected' : ''}>Automática cada 30 s durante los partidos</option>
+    <label class="fl">Actualización automática del público durante los partidos<select data-tcfg="pubRefresh">
+      ${[[15, 'Cada 15 segundos (casi en vivo)'], [30, 'Cada 30 segundos'], [60, 'Cada minuto'], [120, 'Cada 2 minutos'], [300, 'Cada 5 minutos'], [0, 'Apagada: solo al recargar o cambiar de sección']]
+        .map(([v, t]) => `<option value="${v}" ${pubEveryOf(g) === v ? 'selected' : ''}>${t}</option>`).join('')}
     </select></label>
-    <label class="fl">Tiempo mínimo entre actualizaciones del público<select data-tcfg="pubMin">
-      ${[1, 2, 3, 5].map((v) => `<option value="${v}" ${(Number(g.pubMin) || 3) === v ? 'selected' : ''}>${v} minuto${v > 1 ? 's' : ''}${v === 3 ? ' (recomendado)' : ''}</option>`).join('')}
+    <label class="fl">Al recargar o cambiar de sección<select data-tcfg="pubMin">
+      ${PUB_MINS.map((v) => `<option value="${v}" ${(PUB_MINS.includes(Number(g.pubMin)) ? Number(g.pubMin) : 0) === v ? 'selected' : ''}>${v ? `Como mínimo cada ${v} minuto${v > 1 ? 's' : ''}` : 'Al instante'}</option>`).join('')}
     </select></label>
-    <p class="muted" style="font-size:14px;margin:6px 0 0">Cada actualización de cada teléfono cuenta como una visita a Vercel (plan gratuito: ~1 millón al mes; se revisa en Vercel → Usage). Con unas 500 personas mirando, la automática supera el plan gratuito: úsela solo con un plan de pago, por ejemplo para las finales. Si el uso del mes va alto, suba el tiempo mínimo a 5 minutos. El reloj del partido corre solo en todos los teléfonos con la hora del servidor.</p>
+    <p class="muted" style="font-size:14px;margin:6px 0 0">La automática solo funciona con un partido en vivo (o a punto de empezar) y con la app abierta en pantalla. Cada consulta de cada teléfono cuenta como una visita a Vercel, aunque solo traiga el marcador (plan gratuito: ~1 millón al mes; se revisa en Vercel → Usage). Con 500 personas mirando 4 horas al día: cada 15 s ≈ 14 millones al mes, cada minuto ≈ 3,6 millones, cada 5 minutos ≈ 720 mil. Si el uso va alto, cambie a un intervalo más largo aquí mismo, sin publicar nada. El reloj del partido corre solo en todos los teléfonos con la hora del servidor.</p>
     <p class="muted" style="font-size:14px;margin:8px 0 0">El mínimo y el máximo de jugadores por equipo se configuran en cada categoría, en <b>Inscripción en línea</b> (${esc(catName(S.cat))}: de ${teamSize().min} a ${teamSize().max}). Los demás inscritos aparecen como suplentes.</p>
     <div class="row" style="margin-top:12px">
       <button class="btn ghost sm" data-a="openTorneos">🔁 ${others > 1 ? 'Cambiar de torneo (' + others + ')' : 'Torneos'}</button>
@@ -3027,12 +3026,17 @@ async function refreshRole() {
 
 /* ---- Público (sin sesión): el menor número de consultas a Vercel (plan gratuito: ~1 millón al mes) ----
    Los datos quedan guardados en el teléfono. Se actualizan al abrir la app, al volver a ella, al cambiar de sección
-   o con el botón ↻, pero nunca antes del mínimo (3 minutos, ajustable). Con un partido en vivo se actualiza solo únicamente si el
-   organizador lo activó (Ajustes → Torneo → Actualización del público). Organizadores y árbitros ven todo al momento. */
-// Mínimo entre consultas del público (Ajustes → Torneo): 1, 2, 3 o 5 minutos (3 si no se eligió). Se cambia sin publicar otra versión.
-const pubMin = () => { const v = Number(TOR().config && TOR().config.pubMin); return ([1, 2, 3, 5].includes(v) ? v : 3) * 60000; };
+   o con el botón ↻: al instante (solo se ignora un segundo toque dentro de 10 s), o con el mínimo que elija el organizador.
+   Con un partido en vivo (o a punto de empezar) y la app en pantalla, además se actualiza sola cada minuto (configurable
+   en Ajustes → Torneo: 15 s, 30 s, 2 o 5 min, o apagada). Organizadores y árbitros: cada 15 s con partido y cada 30 s sin partido; sus cambios se envían al momento. */
+// Mínimo entre consultas del público (Ajustes → Torneo): al instante (0 → 10 s), 1, 2, 3 o 5 minutos. Se cambia sin publicar otra versión.
+const PUB_MINS = [0, 1, 2, 3, 5];
+const pubMin = () => { const v = Number(TOR().config && TOR().config.pubMin); return [1, 2, 3, 5].includes(v) ? v * 60000 : 10000; };
 const hasSession = () => !!(auth && auth.token);
-const pubEvery = () => { const v = Number(TOR().config && TOR().config.pubRefresh); return v === 30 || v === 60 ? v : 0; }; // 0 = manual
+// Actualización automática del público durante los partidos, en segundos (60 si no se eligió; 0 = apagada)
+const PUB_EVERY = [15, 30, 60, 120, 300];
+const pubEveryOf = (c) => (c && c.pubRefresh != null ? (PUB_EVERY.includes(Number(c.pubRefresh)) ? Number(c.pubRefresh) : 0) : 60);
+const pubEvery = () => pubEveryOf(TOR().config);
 /** ¿Hay un partido en juego, o uno programado que empieza en 10 minutos o empezó hace menos de una hora? */
 function liveSoon() {
   const now = serverNow();
@@ -3060,13 +3064,13 @@ function startSync() {
     if (document.visibilityState !== 'visible') return;
     if (sync.pendingRender && !isBusy()) render();
     if (hasSession()) {
-      // Los cambios propios se envían enseguida; los de otros teléfonos se consultan cada 10 s (ahorra visitas a Vercel)
-      if (sync.dirty) push(); else if (Date.now() - (sync.at || 0) >= 9500) pull(false);
+      // Los cambios propios se envían enseguida; los de otros teléfonos se consultan cada 15 s con partido y cada 30 s sin partido
+      if (sync.dirty) push(); else if (Date.now() - (sync.at || 0) >= (liveSoon() ? 14500 : 29500)) pull(false);
       if (isAdmin() && S.tab === 'equipos') loadInsc();
       return;
     }
     const every = pubEvery();
-    if (every && sync.mode !== 'local' && Date.now() - (sync.at || 0) >= every * 1000 && liveSoon()) pull(false);
+    if (every && sync.mode !== 'local' && Date.now() - (sync.at || 0) >= every * 1000 - 500 && liveSoon()) pull(false);
   }, 5000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pubPull(); });
   window.addEventListener('online', () => (sync.dirty ? push() : pubPull()));
@@ -4659,8 +4663,8 @@ document.addEventListener('change', (e) => {
   if (el.dataset.tcfg) {
     if (!isAdmin()) return;
     const g = TC(), k = el.dataset.tcfg;
-    if (k === 'pubRefresh') g[k] = [30, 60].includes(Number(el.value)) ? Number(el.value) : 0;
-    else if (k === 'pubMin') g[k] = [1, 2, 3, 5].includes(Number(el.value)) ? Number(el.value) : 3;
+    if (k === 'pubRefresh') g[k] = PUB_EVERY.includes(Number(el.value)) ? Number(el.value) : 0;
+    else if (k === 'pubMin') g[k] = PUB_MINS.includes(Number(el.value)) ? Number(el.value) : 0;
     else g[k] = Math.max(1, Math.min(30, Math.round(num(el.value, g[k]))));
     delete g.subs; delete g.minPlayers; // campos antiguos: ya no se usan
     save(); render();
