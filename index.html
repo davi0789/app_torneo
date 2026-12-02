@@ -3,15 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>Torneo Fútbol</title>
+  <title>Futbolito Perquín</title>
   <meta name="description" content="Equipos, calendario, resultados y tabla del torneo en vivo">
   <meta name="theme-color" content="#0891b2">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="Torneo">
+  <meta name="apple-mobile-web-app-title" content="Futbolito">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <script>
     try { var th = localStorage.getItem('torneo-theme'); if (th === 'dark' || th === 'light') document.documentElement.dataset.theme = th; } catch (e) {}
@@ -22,7 +23,7 @@
   <header class="top">
     <div class="top-row">
       <button class="brand" data-a="openTorneos" aria-label="Cambiar de torneo">
-        <span class="logo">⚽</span>
+        <img class="logo" src="icons/logo-escudo.png" srcset="icons/logo-escudo.png 1x, icons/logo-escudo-512.png 3x" alt="Futbolito Perquín 2026">
         <span class="brand-text"><span id="brand-name">Torneo</span><small id="brand-sub">Torneo de fútbol</small></span>
       </button>
       <span id="sync" class="sync init" data-a="syncInfo" role="button" aria-label="Estado de la conexión"></span>
@@ -45,7 +46,7 @@
   <main id="view"></main>
 
   <nav class="tabs" id="tabs">
-    <div class="nav-brand">⚽ <span>Torneo</span></div>
+    <div class="nav-brand"><img src="icons/logo-escudo-512.png" alt="Futbolito Perquín 2026"><span>Torneo</span></div>
     <button data-a="tab" data-t="inicio">
       <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Inicio</button>
     <button data-a="tab" data-t="partidos">

@@ -72,10 +72,8 @@ svg { display: block; }
   display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;
   border: 0; background: none; padding: 0; cursor: pointer; text-align: left;
 }
-.logo {
-  width: 38px; height: 38px; border-radius: 12px; flex: none; display: grid; place-items: center;
-  background: var(--hero); font-size: 20px; box-shadow: 0 4px 12px rgba(0, 0, 0, .12);
-}
+/* Logo del campeonato (escudo Futbolito Perquín 2026) */
+.logo { height: 44px; width: auto; flex: none; object-fit: contain; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .18)); }
 .brand-text { display: flex; flex-direction: column; min-width: 0; }
 #brand-name { font-weight: 800; font-size: 17px; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #brand-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -450,7 +448,8 @@ td.tn .mcrest .crest { max-height: 18px; max-width: 18px; }
     grid-auto-flow: row; grid-auto-rows: min-content; grid-auto-columns: auto; align-content: start; gap: 4px;
     border-radius: 0; border-width: 0 1px 0 0; box-shadow: none; padding: 18px 14px; background: var(--card);
   }
-  .tabs .nav-brand { display: block; font-weight: 800; font-size: 16px; padding: 6px 10px 18px; line-height: 1.3; overflow-wrap: anywhere; }
+  .tabs .nav-brand { display: block; font-weight: 800; font-size: 16px; padding: 6px 10px 18px; line-height: 1.3; overflow-wrap: anywhere; text-align: center; }
+  .tabs .nav-brand img { display: block; width: 96px; height: auto; margin: 0 auto 10px; filter: drop-shadow(0 3px 6px rgba(0, 0, 0, .18)); }
   .tabs button { flex-direction: row; justify-content: flex-start; gap: 12px; font-size: 15px; padding: 0 14px; height: 46px; }
   .tabs svg { width: 20px; height: 20px; }
   main { padding: 26px 28px; }

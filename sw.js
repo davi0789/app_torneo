@@ -1,8 +1,8 @@
 ﻿// Service worker: permite usar la app sin internet.
-const CACHE = 'torneo-v32';
+const CACHE = 'torneo-v33';
 const ASSETS = [
   './', 'index.html', 'styles.css', 'crest.js', 'rules.js', 'app.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png', 'icons/logo-escudo.png', 'icons/logo-escudo-512.png',
 ];
 
 self.addEventListener('install', (e) => {
