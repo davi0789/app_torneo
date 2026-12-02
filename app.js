@@ -1278,6 +1278,13 @@ function drawInfoHTML(t) {
   return h ? `<p class="muted" style="font-size:13px;margin:-6px 0 12px">${h}</p>` : '';
 }
 
+/**
+ * Cuántos partidos se muestran: con cientos de partidos, dibujarlos todos tarda ~1 s en un teléfono económico.
+ * Se muestran los más cercanos (últimos resultados y próximos) y el resto con "Ver anteriores" / "Ver más".
+ */
+const CAL_PAGE = 20;
+let calMore = { prev: 0, next: 0, undated: 0, allJ: false };
+const moreBtn = (d, label) => `<button class="btn ghost block sm" data-a="calMore" data-d="${d}" style="margin:8px 0">${label}</button>`;
 function calendarHTML(list) {
   const key = (m) => m.date + ' ' + (m.time || '99:99') + ' ' + String(m.field || '').padStart(3, '0');
   const dated = list.filter((m) => m.date).sort((a, b) => key(a).localeCompare(key(b)));
@@ -1286,14 +1293,22 @@ function calendarHTML(list) {
   if (!dated.length) {
     h += `<div class="note">${isAdmin() ? 'Aún no hay fechas programadas. Use “Programar fechas y horarios”.' : 'Aún no se han programado fechas.'}</div>`;
   }
+  // Ventana alrededor del primer partido sin jugar: algunos resultados recientes y los próximos
+  let i = dated.findIndex((m) => m.status !== 'done');
+  if (i < 0) i = dated.length;
+  const from = Math.max(0, i - 6 - calMore.prev * CAL_PAGE), to = Math.min(dated.length, i + 14 + calMore.next * CAL_PAGE);
+  if (from > 0) h += moreBtn('prev', `⬆️ Ver partidos anteriores (${from})`);
   let cur = null;
-  for (const m of dated) {
+  for (const m of dated.slice(from, to)) {
     if (m.date !== cur) { cur = m.date; h += `<div class="day ${m.date === isoDate(new Date()) ? 'today' : ''}">${esc(dayLabel(m.date))}</div>`; }
     h += matchCard(m);
   }
+  if (to < dated.length) h += moreBtn('next', `⬇️ Ver más partidos (${dated.length - to})`);
   if (undated.length) {
     if (dated.length) h += `<div class="day">Sin fecha asignada</div>`;
-    for (const m of undated) h += matchCard(m);
+    const n = 12 + calMore.undated * CAL_PAGE;
+    for (const m of undated.slice(0, n)) h += matchCard(m);
+    if (undated.length > n) h += moreBtn('undated', `⬇️ Ver más partidos sin fecha (${undated.length - n})`);
   }
   return h;
 }
@@ -1304,11 +1319,18 @@ function phasesHTML() {
   const p1 = phase1();
   if (p1.length) {
     h += `<h3>${ligaLike(c) ? 'Fase regular' : 'Fase de grupos'} · ${p1.filter((m) => m.status === 'done').length}/${p1.length}</h3>`;
-    for (const r of [...new Set(p1.map((m) => m.round))]) {
+    // Se muestran la jornada en curso y sus vecinas; las demás con "Ver todas las jornadas"
+    const rounds = [...new Set(p1.map((m) => m.round))];
+    let ci = rounds.findIndex((r) => p1.some((m) => m.round === r && m.status !== 'done'));
+    if (ci < 0) ci = rounds.length - 1;
+    const shown = calMore.allJ ? rounds : rounds.slice(Math.max(0, ci - 1), ci + 2);
+    if (shown.length < rounds.length) h += moreBtn('allJ', `📋 Ver todas las jornadas (${rounds.length})`);
+    for (const r of shown) {
       const lg = (p1.find((x) => x.round === r) || {}).leg;
       h += `<div class="day">${lg ? vueltaName({ leg: lg }) + ' · ' : ''}Jornada ${r}</div>`;
       for (const m of p1.filter((x) => x.round === r)) h += matchCard(m);
     }
+    if (calMore.allJ && rounds.length > 3) h += moreBtn('allJ', 'Ver solo las jornadas cercanas');
   }
   const ko = t.matches.filter((m) => m.phase === 'ko');
   if (ko.length) {
@@ -1719,6 +1741,15 @@ function refSettingsHTML() {
   <h3>🧑‍⚖️ Mis partidos</h3>
   ${myMatchesHTML()}`;
 }
+/** Espacio que ocupan los datos del torneo respecto del máximo que acepta el servidor (879 KB). */
+const DATA_MAX = 900000;
+function dataSizeHTML() {
+  const n = JSON.stringify(payload()).length, pct = Math.round((100 * n) / DATA_MAX);
+  return `<div class="card"${pct >= 70 ? ' style="border-color:var(--bad)"' : ''}>
+    <h2>💾 Espacio de los datos</h2>
+    <p class="muted" style="font-size:14px">Usado: <b>${(n / 1024).toFixed(0)} KB</b> de ${(DATA_MAX / 1024).toFixed(0)} KB (${pct} %).${pct >= 70 ? ' <b>Se está llenando:</b> avise al encargado del sistema antes de que se llene (no se podrán guardar cambios).' : ' Va bien.'}</p>
+  </div>`;
+}
 function viewAjustes() {
   if (isRef()) return refSettingsHTML();
   if (!isAdmin()) return loginHTML();
@@ -1796,6 +1827,7 @@ function viewAjustes() {
     <p class="muted" style="font-size:14px">Primero descarga una copia de seguridad completa en este teléfono. Luego borra TODOS los torneos, equipos, partidos, resultados, inscripciones, invitaciones y el historial, y crea el torneo nuevo con las categorías Femenino, Juvenil y Libre configuradas según el reglamento 26/27. Solo quedan su usuario (${esc(auth.user)}) y root; los demás usuarios se eliminan. Pide su contraseña.</p>
     <button class="btn danger block" data-a="resetAll">Reiniciar base de datos</button>
   </div>` : ''}
+  ${online ? dataSizeHTML() : ''}
   <p class="muted" style="text-align:center;font-size:12px">Torneo Fútbol · funciona sin internet</p>`;
 }
 
@@ -2025,7 +2057,7 @@ function crestEditorHTML(name) {
       <small>¿No tienen logo? Créenlo aquí abajo: elijan una figura, la forma y los colores.</small>
     </div>
   </div>
-  <div class="crest-maker${cr && cr.img ? ' is-img' : ''}">
+  <div class="crest-maker${cr && (cr.img || cr.imgRef) ? ' is-img' : ''}">
     <div class="note img-note">Está usando su logo subido. Si elige una figura o un color, se cambia por un escudo creado aquí.</div>
     <div class="cr-lbl">1. Figura</div>
     <div class="emb-grid">${Object.entries(CREST_EMBLEMS).map(([k, l]) => `<button type="button" class="emb" data-a="crestSet" data-k="e" data-v="${k}">${crestEmblemIcon(k, 38)}<span>${esc(l)}</span></button>`).join('')}</div>
@@ -2043,9 +2075,9 @@ function updateCrestUI() {
   const name = ($('#f-name') || {}).value || '';
   const prev = $('#crest-preview');
   if (prev) prev.innerHTML = crestPreview(modal.crest, name);
-  const cr = modal.crest, made = cr && !cr.img;
+  const cr = modal.crest, made = cr && !cr.img && !cr.imgRef;
   const maker = document.querySelector('.crest-maker');
-  if (maker) maker.classList.toggle('is-img', !!(cr && cr.img));
+  if (maker) maker.classList.toggle('is-img', !!(cr && (cr.img || cr.imgRef)));
   const def = { ce: '#ffffff' };
   document.querySelectorAll('[data-a="crestSet"]').forEach((b) => b.classList.toggle('on', !!made && (cr[b.dataset.k] || def[b.dataset.k]) === b.dataset.v));
   document.querySelectorAll('[data-crest]').forEach((sel) => { if (made && cr[sel.dataset.crest]) sel.value = cr[sel.dataset.crest]; });
@@ -2562,9 +2594,12 @@ function finishMatch() {
   return ask(`${tname(m.home)} ${m.hs} - ${m.as} ${tname(m.away)}${!m.tieOf && m.ph != null ? `  (penales ${m.ph}-${m.pa})` : ''}${extra}`, { title: '✅ ¿Finalizar el partido?', ok: 'Finalizar' })
     .then((ok) => { if (ok) finishNow(m); });
 }
+/** Partido terminado: se quitan los datos internos del reloj que ya no sirven (los datos del torneo pesan menos). */
+function slimDone(m) { for (const k of ['alerted', 'alertedAdd', 'runAt', 'breakAt', 'breakMin', 'startedAt']) delete m[k]; }
 function finishNow(m) {
   if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
   m.status = 'done';
+  slimDone(m);
   syncKO();
   save(); closeModal(); render();
   const w = winner(m), adv = m.tieOf ? tieWinner(m) : null;
@@ -2840,6 +2875,9 @@ async function push() {
       if (status === 200) {
         sync.rev = j.rev; sync.base = JSON.parse(sent); sync.known = true;
         sync.dirty = JSON.stringify(payload()) !== sent;
+        if (sent.length > 0.7 * 900000 && !sync.warnedSize) { sync.warnedSize = true; toast('⚠️ Los datos del torneo ya ocupan más del 70 % del espacio. Revise Ajustes → Espacio de los datos.'); }
+        // Logos pasados a referencia en el servidor: se toma la versión del servidor (misma revisión, distinto contenido)
+        if (j.converted && !sync.dirty) { const g = await apiCall('GET', null, '?u=1'); if (g.status === 200 && g.j && g.j.data && g.j.rev === sync.rev) adopt(g.j); }
       } else if (status === 409) {
         if (j && j.data) {
           const remote = normalizeData(clone(j.data)) || { torneos: {} };
@@ -3621,7 +3659,7 @@ const RULES_TEMPLATE = `# Generalidades
 
 /* ---------------- Eventos ---------------- */
 const actions = {
-  cat: (d) => { S.cat = d.c; save(); render(); window.scrollTo(0, 0); },
+  cat: (d) => { S.cat = d.c; calMore = { prev: 0, next: 0, undated: 0, allJ: false }; save(); render(); window.scrollTo(0, 0); },
   tab: (d) => {
     S.tab = d.t; save(); render(); window.scrollTo(0, 0);
     if (d.t === 'ajustes' && auth && isAdmin() && sync.mode !== 'local') loadOrgs();
@@ -3862,6 +3900,7 @@ const actions = {
     });
   },
   openMatch: (d) => openModal('match', d.id),
+  calMore: (d) => { if (d.d === 'allJ') calMore.allJ = !calMore.allJ; else calMore[d.d]++; render(); },
   viewTeamCat: (d) => { if (CATS_()[d.c]) S.cat = d.c; render(); openModal('teamView', d.id); },
   openMyMatch: (d) => { if (CATS_()[d.c]) S.cat = d.c; S.tab = 'partidos'; save(); render(); openModal('match', d.id); },
   goal: (d) => {
@@ -4227,7 +4266,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
   crestRandom: () => { if (modal) { modal.crest = randomCrest(); updateCrestUI(); } },
   crestSet: (d) => {
     if (!modal) return;
-    const base = modal.crest && !modal.crest.img ? modal.crest : Object.assign(randomCrest(), { e: 'balon' });
+    const base = modal.crest && !modal.crest.img && !modal.crest.imgRef ? modal.crest : Object.assign(randomCrest(), { e: 'balon' });
     modal.crest = Object.assign({}, base, { [d.k]: d.v });
     updateCrestUI();
   },
@@ -4400,7 +4439,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
   },
 };
 
-const PUBLIC_ACTIONS = new Set(['cat', 'tab', 'close', 'view', 'viewTeam', 'viewTeamCat', 'openMatch', 'syncInfo', 'syncNow', 'install', 'openTorneos', 'switchTorneo', 'theme', 'share', 'scrollRow', 'openCompare',
+const PUBLIC_ACTIONS = new Set(['cat', 'tab', 'close', 'view', 'calMore', 'viewTeam', 'viewTeamCat', 'openMatch', 'syncInfo', 'syncNow', 'install', 'openTorneos', 'switchTorneo', 'theme', 'share', 'scrollRow', 'openCompare',
   'capOpen', 'capSave', 'capBaja', 'capLogout', 'openRules', 'crestRandom', 'crestNone', 'crestPreset', 'crestSet']);
 /** Acciones del árbitro (cada una revisa además que sea SU partido: editMatch). */
 const REF_ACTIONS = new Set(['openMyMatch', 'addOnField', 'changePass', 'logout', 'goal', 'goalPick', 'goalCancel', 'goalMode', 'scorer', 'penMissDel', 'present', 'presentAll',
@@ -4543,7 +4582,7 @@ document.addEventListener('change', (e) => {
   }
   if (el.dataset.crest) {
     const k = el.dataset.crest;
-    modal.crest = Object.assign({}, modal.crest && !modal.crest.img ? modal.crest : Object.assign(randomCrest(), { e: 'balon' }), { [k]: el.value });
+    modal.crest = Object.assign({}, modal.crest && !modal.crest.img && !modal.crest.imgRef ? modal.crest : Object.assign(randomCrest(), { e: 'balon' }), { [k]: el.value });
     updateCrestUI();
     return;
   }

@@ -1,6 +1,6 @@
 // Inscripciones en línea: los capitanes inscriben a su equipo y los organizadores aprueban, observan o rechazan.
 // Todas las reglas se validan aquí (en el servidor), no solo en el teléfono del capitán.
-const { configured, redis, checkPass, signData, verifyData, verify, verifyRole, readBody, roleOf, readAll, casWrite } = require('./_lib');
+const { configured, redis, checkPass, signData, verifyData, verify, verifyRole, readBody, roleOf, readAll, casWrite, crestToRef } = require('./_lib');
 const Rules = require('../rules.js');
 
 const K_INSC = 'torneo:insc';     // hash: código → inscripción (JSON)
@@ -128,6 +128,7 @@ function cleanPlayers(list) {
 }
 function cleanCrest(c) {
   if (!c || typeof c !== 'object') return null;
+  if (c.imgRef) return /^[a-f0-9]{24}$/.test(String(c.imgRef)) ? { imgRef: String(c.imgRef) } : null; // logo ya guardado aparte
   if (c.img) return /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(c.img) && c.img.length < 60000 ? { img: c.img } : null;
   const o = {};
   for (const k of ['s', 'p', 'c1', 'c2', 'e', 'ce']) if (c[k] != null) o[k] = String(c[k]).slice(0, 20);
@@ -332,7 +333,7 @@ module.exports = async function handler(req, res) {
         if (regs.filter((r) => r.tor === b.tor).length >= MAX_REGS) return fail(res, 429, 'Se alcanzó el máximo de inscripciones');
         const reg = {
           id: newCode(new Set(regs.map((r) => r.id))), tor: b.tor, cat: b.cat, name, rep: Object.assign(rep, { doc: normDoc(rep.doc) || '' }), rep2: { name: '', phone: '', doc: '' },
-          crest: cleanCrest(b.crest), colors: '', players: [], bajas: [], status: 'borrador',
+          crest: await crestToRef(cleanCrest(b.crest)), colors: '', players: [], bajas: [], status: 'borrador',
           createdAt: Date.now(), updatedAt: Date.now(), pv: 1, log: [], invite: inv.code, user: rep.name,
         };
         if (teamNameTaken(name, data, regs, reg)) return fail(res, 409, `Ya existe un equipo llamado "${name}" en ${cat.name}`);
@@ -402,7 +403,7 @@ module.exports = async function handler(req, res) {
         const next = {
           name: fullEdit ? clean(b.name, 40) : reg.name,
           rep: cleanRep(b.rep), rep2: cleanRep(b.rep2),
-          crest: cleanCrest(b.crest), colors: clean(b.colors, 60),
+          crest: await crestToRef(cleanCrest(b.crest)), colors: clean(b.colors, 60),
           players: cleanPlayers(b.players),
         };
         const general = [];
@@ -644,7 +645,7 @@ module.exports = async function handler(req, res) {
         const name = clean(b.name, 40);
         const parts = [];
         if (validTeamName(name) && name !== reg.name) { parts.push(`Nombre: ${reg.name} → ${name}`); reg.name = name; }
-        if (b.crest !== undefined && JSON.stringify(cleanCrest(b.crest)) !== JSON.stringify(reg.crest)) { reg.crest = cleanCrest(b.crest); parts.push('Escudo actualizado'); }
+        if (b.crest !== undefined) { const nc = await crestToRef(cleanCrest(b.crest)); if (JSON.stringify(nc) !== JSON.stringify(reg.crest)) { reg.crest = nc; parts.push('Escudo actualizado'); } }
         if (added.length) parts.push('Altas: ' + added.join(', '));
         if (unbanned.length) parts.push('Habilitados de nuevo: ' + unbanned.join(', '));
         if (removed.length) parts.push((reason ? 'Bajas: ' : 'Quitados (corrección): ') + removed.map((p) => p.name).join(', ') + (reason ? ` · ${reason}` : ''));

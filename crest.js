@@ -135,6 +135,11 @@ function initialsOf(name) {
 function crestHTML(cr, name = '', size = 40) {
   if (!cr) return '';
   const w = Math.round((size * 100) / 120);
+  if (cr.imgRef) {
+    // Logo subido, guardado aparte en el servidor (la red lo guarda en caché)
+    if (!/^[a-f0-9]{24}$/.test(String(cr.imgRef))) return '';
+    return `<img class="crest" src="api/crest?h=${cr.imgRef}" width="${size}" height="${size}" alt="" loading="lazy" style="object-fit:contain">`;
+  }
   if (cr.img) {
     if (!/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(cr.img)) return '';
     return `<img class="crest" src="${cr.img}" width="${size}" height="${size}" alt="" style="object-fit:contain">`;

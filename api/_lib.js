@@ -133,7 +133,37 @@ async function casWrite(baseRev, json, meta) {
   return { ok: Number(ok) === 1, rev: Number(rev) };
 }
 
+/* ---------------- Logos de equipos ----------------
+   Los logos subidos (imágenes de hasta ~60 KB) se guardan APARTE, en torneo:crests, con una clave sacada de su
+   contenido. En los datos del torneo solo queda la referencia {imgRef}. Así 56 logos no inflan los datos que se
+   guardan y descargan en cada cambio, y la red de Vercel los sirve desde su caché (/api/crest?h=…). */
+const CRESTS = 'torneo:crests';
+const IMG_RE = /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i;
+/** Guarda la imagen (si no existe) y devuelve su referencia. */
+async function storeCrestImg(img) {
+  if (!IMG_RE.test(img) || img.length > 60000) return null;
+  const h = crypto.createHash('sha256').update(img).digest('hex').slice(0, 24);
+  await redis(['HSETNX', CRESTS, h, img]);
+  return h;
+}
+/** Logo listo para guardar: las imágenes pasan a referencia; los escudos creados en la app quedan igual. */
+async function crestToRef(c) {
+  if (c && c.img) { const h = await storeCrestImg(c.img); return h ? { imgRef: h } : null; }
+  return c;
+}
+/** Cambia por referencias las imágenes de logos que vengan dentro de los datos del torneo. Devuelve cuántas cambió. */
+async function extractCrests(data) {
+  let n = 0;
+  for (const tor of Object.values((data && data.torneos) || {})) {
+    for (const cat of Object.values(tor.cats || {})) {
+      for (const tm of cat.teams || []) if (tm.crest && tm.crest.img) { tm.crest = await crestToRef(tm.crest); n++; }
+    }
+  }
+  return n;
+}
+
 module.exports = {
+  CRESTS, storeCrestImg, crestToRef, extractCrests,
   configured, redis, hashPass, checkPass, signToken, verify, signData, verifyData, readBody, USERS,
   ROLES, ROLE_NAMES, roleOf, verifyRole, requireAdmin,
   K_REV, K_DATA, K_HIST, K_META, HIST_MAX, readAll, casWrite,

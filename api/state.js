@@ -1,6 +1,6 @@
 // Estado del torneo. Lectura pública; guardar requiere sesión de organizador (los árbitros usan /api/match).
 // Cada guardado conserva la versión anterior en un historial (últimas 40) para poder restaurarla.
-const { configured, redis, requireAdmin, readBody, K_REV, K_HIST, HIST_MAX, readAll, casWrite } = require('./_lib');
+const { configured, redis, requireAdmin, readBody, K_REV, K_HIST, HIST_MAX, readAll, casWrite, extractCrests } = require('./_lib');
 
 /** Resumen corto de una versión: equipos y partidos finalizados. */
 function summary(data) {
@@ -61,11 +61,13 @@ module.exports = async function handler(req, res) {
       if (!tors.length || tors.length > 50 || !tors.every(validTor)) {
         return res.status(400).json({ error: 'Datos no válidos' });
       }
+      // Logos subidos: se guardan aparte y en los datos queda solo su referencia
+      const converted = await extractCrests(data);
       const json = JSON.stringify(data);
       if (json.length > 900000) return res.status(413).json({ error: 'Datos demasiado grandes' });
 
       const w = await casWrite(body.baseRev, json, { at: Date.now(), by: user });
-      if (w.ok) return res.status(200).json({ rev: w.rev });
+      if (w.ok) return res.status(200).json({ rev: w.rev, converted });
       return res.status(409).json(await readAll());
     }
 
