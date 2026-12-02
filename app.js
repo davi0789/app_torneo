@@ -190,7 +190,8 @@ const AUTH_KEY = 'torneo-auth';
 const sync = { mode: 'init', rev: 0, base: null, dirty: false, known: false, needSetup: false, last: 0, pushing: false, timer: null, pendingRender: false };
 try {
   const d = JSON.parse(localStorage.getItem(SYNC_KEY));
-  if (d) Object.assign(sync, { rev: d.rev || 0, base: d.base ? normalizeData(d.base) : null, dirty: !!d.dirty, known: true });
+  // at: última vez que se consultó al servidor · skew: diferencia entre la hora del teléfono y la del servidor
+  if (d) Object.assign(sync, { rev: d.rev || 0, base: d.base ? normalizeData(d.base) : null, dirty: !!d.dirty, known: true, at: d.at || 0, last: d.at || 0, skew: d.skew || 0 });
 } catch (e) { /* nada */ }
 
 /* Sesión de organizador. Sin sesión = vista pública (solo lectura). */
@@ -1641,6 +1642,15 @@ function torneoCard() {
     <label class="fl">Organizado por <small>(ONG, iglesia, comunidad, empresa…)</small><input id="t-org" maxlength="60" value="${esc(tor.org || '')}" placeholder="Ej: Iglesia San José"></label>
     <label class="fl">Contacto para el público <small>(opcional: teléfono, WhatsApp o correo)</small><input id="t-contact" maxlength="60" value="${esc(tor.contact || '')}" placeholder="Ej: 7777-7777"></label>
     <label class="fl">Titulares en cancha <small>(para todas las categorías)</small><input type="number" inputmode="numeric" min="1" max="30" data-tcfg="starters" value="${g.starters}"></label>
+    <label class="fl">Actualización del público <small>(teléfonos sin sesión)</small><select data-tcfg="pubRefresh">
+      <option value="0" ${!g.pubRefresh ? 'selected' : ''}>Manual: al abrir, al cambiar de sección o con ↻ (plan gratuito)</option>
+      <option value="60" ${Number(g.pubRefresh) === 60 ? 'selected' : ''}>Automática cada 60 s durante los partidos</option>
+      <option value="30" ${Number(g.pubRefresh) === 30 ? 'selected' : ''}>Automática cada 30 s durante los partidos</option>
+    </select></label>
+    <label class="fl">Tiempo mínimo entre actualizaciones del público<select data-tcfg="pubMin">
+      ${[1, 2, 3, 5].map((v) => `<option value="${v}" ${(Number(g.pubMin) || 1) === v ? 'selected' : ''}>${v} minuto${v > 1 ? 's' : ''}${v === 1 ? ' (normal)' : ''}</option>`).join('')}
+    </select></label>
+    <p class="muted" style="font-size:14px;margin:6px 0 0">Cada actualización de cada teléfono cuenta como una visita a Vercel (plan gratuito: ~1 millón al mes; se revisa en Vercel → Usage). Con unas 500 personas mirando, la automática supera el plan gratuito: úsela solo con un plan de pago, por ejemplo para las finales. Si el uso del mes va alto, suba el tiempo mínimo a 2 o 3 minutos. El reloj del partido corre solo en todos los teléfonos con la hora del servidor.</p>
     <p class="muted" style="font-size:14px;margin:8px 0 0">El mínimo y el máximo de jugadores por equipo se configuran en cada categoría, en <b>Inscripción en línea</b> (${esc(catName(S.cat))}: de ${teamSize().min} a ${teamSize().max}). Los demás inscritos aparecen como suplentes.</p>
     <div class="row" style="margin-top:12px">
       <button class="btn ghost sm" data-a="openTorneos">🔁 ${others > 1 ? 'Cambiar de torneo (' + others + ')' : 'Torneos'}</button>
@@ -2205,12 +2215,16 @@ async function saveTeam() {
 }
 
 /* ---- partido ---- */
-const elapsedMs = (m) => m.elapsed + (m.runAt ? Date.now() - m.runAt : 0);
+const elapsedMs = (m) => m.elapsed + (m.runAt ? serverNow() - m.runAt : 0);
 
-/* ---- Hora del servidor: la espera de 15 minutos no depende del reloj de cada teléfono ---- */
+/* ---- Hora del servidor: el reloj de los partidos y la espera de 15 minutos no dependen de la hora de cada teléfono ----
+   El inicio del reloj se guarda con la hora del servidor y cada teléfono cuenta desde ahí, sin consultar cada segundo. */
 function noteServerTime(r) {
   const d = r && r.headers && Date.parse(r.headers.get('Date') || '');
-  if (d && !isNaN(d)) sync.skew = d - Date.now();
+  if (!d || isNaN(d)) return;
+  // Una respuesta guardada por la red de Vercel trae la hora en que se creó: se suma su antigüedad (Age)
+  const age = Number(r.headers.get('Age')) || 0;
+  sync.skew = d + age * 1000 - Date.now();
 }
 const serverNow = () => Date.now() + (sync.skew || 0);
 
@@ -2269,7 +2283,7 @@ function minuteText(m) {
   return m.added ? `${d}+${m.added}'` : d + "'+";
 }
 const periodName = (m) => (inExtra(m) ? (periodOf(m) - halvesOf(m) === 1 ? '1er tiempo extra' : '2º tiempo extra') : halvesOf(m) < 2 ? '' : periodOf(m) === 1 ? '1er tiempo' : '2º tiempo');
-const breakLeft = (m) => (m.breakMin || 5) * 60000 - (Date.now() - m.breakAt);
+const breakLeft = (m) => (m.breakMin || 5) * 60000 - (serverNow() - m.breakAt);
 
 function updateClock() {
   if (!modal || modal.type !== 'match') return;
@@ -2604,7 +2618,7 @@ function finishMatch() {
 /** Partido terminado: se quitan los datos internos del reloj que ya no sirven (los datos del torneo pesan menos). */
 function slimDone(m) { for (const k of ['alerted', 'alertedAdd', 'runAt', 'breakAt', 'breakMin', 'startedAt']) delete m[k]; }
 function finishNow(m) {
-  if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
+  if (m.runAt) { m.elapsed += serverNow() - m.runAt; m.runAt = null; }
   m.status = 'done';
   slimDone(m);
   syncKO();
@@ -2643,7 +2657,7 @@ function reopenMatch() {
 const payload = () => ({ torneos: S.torneos });
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function saveSync() {
-  try { localStorage.setItem(SYNC_KEY, JSON.stringify({ rev: sync.rev, base: sync.base, dirty: sync.dirty })); } catch (e) { /* nada */ }
+  try { localStorage.setItem(SYNC_KEY, JSON.stringify({ rev: sync.rev, base: sync.base, dirty: sync.dirty, at: sync.at || 0, skew: sync.skew || 0 })); } catch (e) { /* nada */ }
 }
 function schedulePush(ms = 400) { clearTimeout(sync.timer); sync.timer = setTimeout(push, ms); }
 
@@ -2659,17 +2673,6 @@ async function apiCall(method, body, query = '', path = 'api/state') {
 const authCall = (body) => apiCall(body ? 'POST' : 'GET', body, '', 'api/auth');
 
 /* ---- Sesión de organizadores ---- */
-async function checkSetup() {
-  try {
-    const { status, j } = await authCall();
-    if (status === 200 && j) {
-      const was = sync.needSetup;
-      sync.needSetup = !!j.setup;
-      if (was !== sync.needSetup && !isAdmin() && S.tab === 'ajustes') requestRender();
-    }
-  } catch (e) { /* sin conexión */ }
-}
-
 async function doLogin() {
   const user = $('#l-user').value.trim().toLowerCase();
   const pass = $('#l-pass').value;
@@ -2855,8 +2858,9 @@ async function pull(full) {
     const { status, j } = await apiCall('GET', null, q);
     if (status === 404 || status === 501 || !j) return setMode('local');
     if (status !== 200) throw new Error(status);
+    sync.at = Date.now();
     setMode('online');
-    if (j.same) { if (sync.dirty) schedulePush(0); return; }
+    if (j.same) { saveSync(); if (sync.dirty) schedulePush(0); return; }
     if (!j.data) {                                   // base vacía: subir lo de este teléfono
       if (isAdmin() && totalTeams(S) > 0) { sync.dirty = true; sync.rev = j.rev; schedulePush(0); }
       return;
@@ -2998,19 +3002,50 @@ async function refreshRole() {
   } catch (e) { /* sin conexión: se usa el rol guardado */ }
 }
 
+/* ---- Público (sin sesión): el menor número de consultas a Vercel (plan gratuito: ~1 millón al mes) ----
+   Los datos quedan guardados en el teléfono. Se actualizan al abrir la app, al volver a ella, al cambiar de sección
+   o con el botón ↻, pero nunca antes del mínimo (1 minuto, ajustable). Con un partido en vivo se actualiza solo únicamente si el
+   organizador lo activó (Ajustes → Torneo → Actualización del público). Organizadores y árbitros ven todo al momento. */
+// Mínimo entre consultas del público (Ajustes → Torneo): 1, 2, 3 o 5 minutos. Se cambia sin publicar otra versión.
+const pubMin = () => { const v = Number(TOR().config && TOR().config.pubMin); return ([1, 2, 3, 5].includes(v) ? v : 1) * 60000; };
+const hasSession = () => !!(auth && auth.token);
+const pubEvery = () => { const v = Number(TOR().config && TOR().config.pubRefresh); return v === 30 || v === 60 ? v : 0; }; // 0 = manual
+/** ¿Hay un partido en juego, o uno programado que empieza en 10 minutos o empezó hace menos de una hora? */
+function liveSoon() {
+  const now = serverNow();
+  return Object.values(TOR().cats).some((c) => c.matches.some((m) => {
+    if (m.status === 'live') return true;
+    if (m.status !== 'pend' || !m.date || !m.time) return false;
+    const at = Date.parse(`${m.date}T${m.time}:00-06:00`); // hora de El Salvador
+    return now > at - 10 * 60000 && now < at + 60 * 60000;
+  }));
+}
+/** Actualización del público: solo si pasó al menos un minuto desde la última consulta. */
+function pubPull() {
+  if (hasSession()) return pull(false);
+  if (sync.known && Date.now() - (sync.at || 0) < pubMin()) return Promise.resolve();
+  return pull(!sync.known);
+}
+
 function startSync() {
   if (location.protocol === 'file:') return setMode('local');
-  pull(true);
-  checkSetup();
+  if (hasSession()) pull(true);
+  else if (sync.known && Date.now() - (sync.at || 0) < pubMin()) setMode('online', false); // recargó hace poco: usa lo guardado
+  else pull(!sync.known);
   refreshRole().then(() => { if (auth && isAdmin()) loadOrgs(); }); // la lista de usuarios sirve para asignar árbitros
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     if (sync.pendingRender && !isBusy()) render();
-    if (sync.dirty) push(); else pull(false);
-    if (auth && isAdmin() && S.tab === 'equipos') loadInsc();
+    if (hasSession()) {
+      if (sync.dirty) push(); else pull(false);
+      if (isAdmin() && S.tab === 'equipos') loadInsc();
+      return;
+    }
+    const every = pubEvery();
+    if (every && sync.mode !== 'local' && Date.now() - (sync.at || 0) >= every * 1000 && liveSoon()) pull(false);
   }, 5000);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull(false); });
-  window.addEventListener('online', () => (sync.dirty ? push() : pull(true)));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pubPull(); });
+  window.addEventListener('online', () => (sync.dirty ? push() : pubPull()));
   document.addEventListener('focusout', () => setTimeout(() => { if (sync.pendingRender && !isBusy()) render(); }, 300));
 }
 
@@ -3666,14 +3701,24 @@ const RULES_TEMPLATE = `# Generalidades
 
 /* ---------------- Eventos ---------------- */
 const actions = {
-  cat: (d) => { S.cat = d.c; calMore = { prev: 0, next: 0, undated: 0, allJ: false }; save(); render(); window.scrollTo(0, 0); },
+  cat: (d) => { S.cat = d.c; calMore = { prev: 0, next: 0, undated: 0, allJ: false }; save(); render(); window.scrollTo(0, 0); if (!hasSession()) pubPull(); },
   tab: (d) => {
     S.tab = d.t; save(); render(); window.scrollTo(0, 0);
     if (d.t === 'ajustes' && auth && isAdmin() && sync.mode !== 'local') loadOrgs();
-    if (d.t === 'ajustes' && !signedIn()) checkSetup();
+    if (!hasSession()) pubPull();
   },
   close: () => { if (modal && modal.type === 'rules' && modal.back) { modal = modal.back; return renderModal(); } closeModal(); },
-  view: (d) => { S.view = d.v; save(); render(); },
+  view: (d) => { S.view = d.v; save(); render(); if (!hasSession()) pubPull(); },
+  refresh: async () => {
+    if (sync.mode === 'local') return toast(syncText());
+    if (hasSession()) { if (sync.dirty) push(); else pull(true); return toast('🔄 Actualizando…'); }
+    const ago = Date.now() - (sync.at || 0);
+    const secs = (ms) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 90 ? s + ' s' : Math.round(s / 60) + ' min'; };
+    if (sync.known && ago < pubMin()) return toast(`✅ Ya está al día (actualizado hace ${secs(ago)}). Puede volver a actualizar en ${secs(pubMin() - ago)}.`);
+    const rev = sync.rev;
+    await pubPull();
+    toast(sync.mode === 'offline' ? '⚠️ Sin conexión: se muestran los últimos datos guardados' : sync.rev !== rev ? '✅ Datos actualizados' : '✅ Ya está al día');
+  },
   viewTeam: (d) => openModal('teamView', d.id),
   openSchedule: () => openModal('schedule', null),
   applySchedule: () => applySchedule(),
@@ -4031,7 +4076,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
       m.startedWith = { [m.home]: cnt(m.home), [m.away]: cnt(m.away) };
       Object.assign(m, { halves: R.halves, period: 1, breakMin: R.breakMin, startedAt: serverNow() });
     }
-    m.runAt = Date.now(); m.status = 'live';
+    m.runAt = serverNow(); m.status = 'live';
     save(); renderModal();
   },
   /* Tiempo extra: 2 tiempos de extraMin minutos; si sigue el empate, penales */
@@ -4040,22 +4085,22 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     const R = matchRules();
     if (!(await ask(`La serie está empatada en puntos. Según el reglamento se juegan 2 tiempos extra de ${R.extraMin} minutos y, si persiste el empate, penales.`, { title: '⏱ Tiempo extra', ok: 'Iniciar tiempo extra' }))) return;
     if (curMatch() !== m) return;
-    if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
+    if (m.runAt) { m.elapsed += serverNow() - m.runAt; m.runAt = null; }
     const prev = (m.prevMs != null ? m.prevMs : periodOf(m) === 2 && m.h1 ? m.h1.elapsed : 0) + m.elapsed;
-    Object.assign(m, { prevMs: prev, period: halvesOf(m) + 1, extraMin: R.extraMin, elapsed: 0, added: 0, alerted: false, alertedAdd: false, runAt: Date.now() });
+    Object.assign(m, { prevMs: prev, period: halvesOf(m) + 1, extraMin: R.extraMin, elapsed: 0, added: 0, alerted: false, alertedAdd: false, runAt: serverNow() });
     save(); renderModal(); toast('⏱ Comienza el 1er tiempo extra');
   },
   extraNext: () => {
     const m = editMatch(); if (!m || !inExtra(m) || periodOf(m) - halvesOf(m) !== 1) return;
-    if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
-    Object.assign(m, { prevMs: (m.prevMs || 0) + m.elapsed, period: periodOf(m) + 1, elapsed: 0, added: 0, alerted: false, alertedAdd: false, runAt: Date.now() });
+    if (m.runAt) { m.elapsed += serverNow() - m.runAt; m.runAt = null; }
+    Object.assign(m, { prevMs: (m.prevMs || 0) + m.elapsed, period: periodOf(m) + 1, elapsed: 0, added: 0, alerted: false, alertedAdd: false, runAt: serverNow() });
     save(); renderModal(); toast('▶ Comienza el 2º tiempo extra');
   },
   extraEnd: async () => {
     const m = editMatch(); if (!m || !inExtra(m) || m.etDone) return;
     if (!(await ask('Termina el tiempo extra. Si la serie sigue empatada en puntos, se define por penales.', { title: '🏁 Fin del tiempo extra', ok: 'Terminar' }))) return;
     if (curMatch() !== m) return;
-    if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
+    if (m.runAt) { m.elapsed += serverNow() - m.runAt; m.runAt = null; }
     m.etDone = true;
     save(); renderModal(); toast(needsPens(m) ? '🥅 Sigue el empate: penales' : 'Tiempo extra terminado: puede finalizar el partido');
   },
@@ -4063,14 +4108,14 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     const m = editMatch(); if (!m || m.status !== 'live' || halvesOf(m) < 2 || periodOf(m) !== 1 || inBreak(m)) return;
     if (!(await ask(`Termina el 1er tiempo (${minuteText(m)}). Empieza el descanso de ${m.breakMin || 5} minutos.`, { title: '☕ Fin del 1er tiempo', ok: 'Ir al descanso' }))) return;
     if (curMatch() !== m) return;
-    if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
+    if (m.runAt) { m.elapsed += serverNow() - m.runAt; m.runAt = null; }
     m.h1 = { elapsed: m.elapsed, added: m.added || 0 };
-    m.breakAt = Date.now();
+    m.breakAt = serverNow();
     save(); renderModal(); toast('☕ Descanso');
   },
   secondHalf: () => {
     const m = editMatch(); if (!m || !inBreak(m)) return;
-    Object.assign(m, { period: 2, prevMs: m.h1 ? m.h1.elapsed : 0, elapsed: 0, added: 0, alerted: false, alertedAdd: false, breakAt: null, runAt: Date.now() });
+    Object.assign(m, { period: 2, prevMs: m.h1 ? m.h1.elapsed : 0, elapsed: 0, added: 0, alerted: false, alertedAdd: false, breakAt: null, runAt: serverNow() });
     save(); renderModal(); toast('▶ Comienza el 2º tiempo');
   },
   /* Equipo que no se presentó: después de la espera reglamentaria */
@@ -4116,7 +4161,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
   },
   pause: () => {
     const m = editMatch(); if (!m || !m.runAt) return;
-    m.elapsed += Date.now() - m.runAt; m.runAt = null;
+    m.elapsed += serverNow() - m.runAt; m.runAt = null;
     save(); renderModal();
   },
   addTime: (d) => {
@@ -4237,7 +4282,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     if (pick === null) return;
     if (!(await ask(`${tname(loser)} pierde por default: ${reason}.\n\n${tname(win)} gana ${R.woGoals}-0 y se lleva los 3 puntos. Las tarjetas y sanciones del partido se mantienen.`, { title: '⚖️ Confirmar', ok: 'Aplicar', danger: true }))) return;
     const cur = curMatch(); if (cur !== m) return;
-    if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
+    if (m.runAt) { m.elapsed += serverNow() - m.runAt; m.runAt = null; }
     m.forfeit = { team: loser, reason: reason.slice(0, 120), note: reason === note.trim() ? '' : note.trim().slice(0, 200), by: auth ? auth.user : 'local', at: serverNow(),
       prev: { hs: m.hs, as: m.as, goals: m.goals || [], ph: m.ph, pa: m.pa, status: m.status, shoot: m.shoot || [] } };
     Object.assign(m, { hs: win === m.home ? R.woGoals : 0, as: win === m.away ? R.woGoals : 0, goals: forfeitGoals(win, pick, R.woGoals), ph: null, pa: null, shoot: [], status: 'done' });
@@ -4446,7 +4491,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
   },
 };
 
-const PUBLIC_ACTIONS = new Set(['cat', 'tab', 'close', 'view', 'calMore', 'viewTeam', 'viewTeamCat', 'openMatch', 'syncInfo', 'syncNow', 'install', 'openTorneos', 'switchTorneo', 'theme', 'share', 'scrollRow', 'openCompare',
+const PUBLIC_ACTIONS = new Set(['cat', 'tab', 'close', 'view', 'refresh', 'calMore', 'viewTeam', 'viewTeamCat', 'openMatch', 'syncInfo', 'syncNow', 'install', 'openTorneos', 'switchTorneo', 'theme', 'share', 'scrollRow', 'openCompare',
   'capOpen', 'capSave', 'capBaja', 'capLogout', 'openRules', 'crestRandom', 'crestNone', 'crestPreset', 'crestSet']);
 /** Acciones del árbitro (cada una revisa además que sea SU partido: editMatch). */
 const REF_ACTIONS = new Set(['openMyMatch', 'addOnField', 'changePass', 'logout', 'goal', 'goalPick', 'goalCancel', 'goalMode', 'scorer', 'penMissDel', 'present', 'presentAll',
@@ -4582,7 +4627,9 @@ document.addEventListener('change', (e) => {
   if (el.dataset.tcfg) {
     if (!isAdmin()) return;
     const g = TC(), k = el.dataset.tcfg;
-    g[k] = Math.max(1, Math.min(30, Math.round(num(el.value, g[k]))));
+    if (k === 'pubRefresh') g[k] = [30, 60].includes(Number(el.value)) ? Number(el.value) : 0;
+    else if (k === 'pubMin') g[k] = [1, 2, 3, 5].includes(Number(el.value)) ? Number(el.value) : 1;
+    else g[k] = Math.max(1, Math.min(30, Math.round(num(el.value, g[k]))));
     delete g.subs; delete g.minPlayers; // campos antiguos: ya no se usan
     save(); render();
     return;
@@ -4670,7 +4717,14 @@ window.addEventListener('beforeinstallprompt', (e) => {
 });
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  // updateViaCache 'all': sw.js se revisa con la copia del navegador (15 min, ver vercel.json), no en cada apertura
+  const hadSW = !!navigator.serviceWorker.controller;
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'all' }).then((reg) => {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {}));
+  // Llegó una versión nueva de la app: el público la carga enseguida (sale de la copia del teléfono, no gasta visitas);
+  // con sesión o con un formulario abierto se espera a la próxima vez que abra la app
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !hasSession() && !modal && !isBusy()) location.reload(); });
 }
 
 if (ADMIN_URL && !auth) S.tab = 'ajustes';

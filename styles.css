@@ -465,6 +465,13 @@ td.tn .mcrest .crest { max-height: 18px; max-width: 18px; }
 @media (max-width: 380px) {
   .hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #brand-name { font-size: 15px; }
+  /* Teléfonos angostos: íconos más compactos para que se lea el nombre del torneo */
+  .top-row { gap: 6px; }
+  .brand { gap: 7px; }
+  .logo { height: 38px; }
+  .top-actions { gap: 4px; }
+  .icon-btn { width: 33px; height: 33px; border-radius: 10px; }
+  .icon-btn svg { width: 17px; height: 17px; }
 }
 
 /* tiempo agregado */

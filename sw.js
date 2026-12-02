@@ -1,12 +1,14 @@
-﻿// Service worker: permite usar la app sin internet.
-const CACHE = 'torneo-v36';
+﻿// Service worker: la app se abre desde la copia guardada en el teléfono (sin internet y sin gastar visitas a Vercel).
+// Al publicar cambios se sube la versión de CACHE: el teléfono descarga la versión nueva una sola vez.
+const CACHE = 'torneo-v37';
 const ASSETS = [
-  './', 'index.html', 'styles.css', 'crest.js', 'rules.js', 'app.js', 'manifest.webmanifest',
+  'index.html', 'styles.css', 'crest.js', 'rules.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png', 'icons/logo-escudo.png', 'icons/logo-escudo-512.png',
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // cache: 'reload' evita copiar una versión vieja guardada por el navegador
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -16,17 +18,16 @@ self.addEventListener('activate', (e) => {
   );
 });
 
-// Primero la red (para recibir actualizaciones), si falla usa la copia guardada.
+// Primero la copia guardada; si no está, la red (y se guarda). Los datos del torneo (/api/) siempre van a la red.
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+  // Cualquier página de la app (/, /admin, /capitan?i=…) es index.html
+  const key = e.request.mode === 'navigate' ? 'index.html' : e.request;
   e.respondWith(
-    fetch(e.request)
-      .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(e.request, copy));
-        return res;
-      })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match('index.html')))
+    caches.match(key, { ignoreSearch: true }).then((hit) => hit || fetch(e.request).then((res) => {
+      if (res.ok && e.request.mode !== 'navigate') { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+      return res;
+    }).catch(() => caches.match('index.html')))
   );
 });
