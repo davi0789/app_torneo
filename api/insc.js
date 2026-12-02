@@ -1,6 +1,6 @@
 // Inscripciones en línea: los capitanes inscriben a su equipo y los organizadores aprueban, observan o rechazan.
 // Todas las reglas se validan aquí (en el servidor), no solo en el teléfono del capitán.
-const { configured, redis, hashPass, checkPass, signData, verifyData, verify, verifyRole, readBody, roleOf, readAll, casWrite } = require('./_lib');
+const { configured, redis, checkPass, signData, verifyData, verify, verifyRole, readBody, roleOf, readAll, casWrite } = require('./_lib');
 const Rules = require('../rules.js');
 
 const K_INSC = 'torneo:insc';     // hash: código → inscripción (JSON)
@@ -281,10 +281,18 @@ module.exports = async function handler(req, res) {
     const b = readBody(req);
     const action = b.action;
 
-    /* ---- Capitán: revisar su invitación (solo dice para qué categoría es) ---- */
+    /* ---- Capitán: ingresar con su código de acceso (el único dato que necesita) ----
+       Si el código ya tiene su inscripción (la creó la organización o el capitán), entra directo.
+       Si es una invitación antigua sin usar, devuelve para qué categoría es (formulario de inscripción). */
     if (action === 'checkInvite') {
       const inv = await getInv(b.invite);
-      if (!inv) { await sleep(800); return fail(res, 404, 'Código de invitación no válido. Revise el enlace que le enviaron.'); }
+      if (!inv) { await sleep(800); return fail(res, 404, 'Código de acceso no válido. Revíselo o pídalo de nuevo a la organización.'); }
+      if (inv.usedBy) {
+        const raw = await redis(['HGET', K_INSC, inv.usedBy]);
+        const reg = raw ? JSON.parse(raw) : null;
+        if (!reg || reg.invite !== inv.code) { await sleep(800); return fail(res, 404, 'Este código ya no es válido. Pida uno nuevo a la organización.'); }
+        return res.status(200).json({ reg: publicReg(reg), token: await signData({ k: 'cap', id: reg.id, v: reg.pv }, 120) });
+      }
       const data = await loadData();
       const cat = data && data.torneos && data.torneos[inv.tor] && data.torneos[inv.tor].cats[inv.cat];
       const cfg = inscCfg(cat), w = windows(cfg, cat);
@@ -296,7 +304,7 @@ module.exports = async function handler(req, res) {
       return await withLock(async () => {
         const inv = await getInv(b.invite);
         if (!inv) { await sleep(800); return fail(res, 403, 'Se necesita una invitación válida de la organización para inscribir un equipo'); }
-        if (inv.usedBy) return fail(res, 409, 'Esta invitación ya fue usada. Ingrese con el código de su equipo y su clave.');
+        if (inv.usedBy) return fail(res, 409, 'Esta invitación ya fue usada. Ingrese con su código de acceso.');
         b.tor = inv.tor; b.cat = inv.cat;
         const data = await loadData();
         const tor = data && data.torneos && data.torneos[b.tor];
@@ -309,13 +317,12 @@ module.exports = async function handler(req, res) {
         if (!validPersonName(rep.name)) return fail(res, 400, 'Escriba nombre y apellido del representante');
         if (!validPhone(rep.phone)) return fail(res, 400, 'Escriba un teléfono válido del representante');
         if (normDoc(rep.doc) === null) return fail(res, 400, 'Representante: ' + BAD_DUI);
-        if (typeof b.pass !== 'string' || b.pass.length < 6 || b.pass.length > 60) return fail(res, 400, 'La clave debe tener al menos 6 caracteres');
         const regs = await allRegs();
         if (regs.filter((r) => r.tor === b.tor).length >= MAX_REGS) return fail(res, 429, 'Se alcanzó el máximo de inscripciones');
         const reg = {
           id: newCode(new Set(regs.map((r) => r.id))), tor: b.tor, cat: b.cat, name, rep: Object.assign(rep, { doc: normDoc(rep.doc) || '' }), rep2: { name: '', phone: '', doc: '' },
           crest: cleanCrest(b.crest), colors: '', players: [], bajas: [], status: 'borrador',
-          createdAt: Date.now(), updatedAt: Date.now(), pass: hashPass(b.pass), pv: 1, log: [], invite: inv.code,
+          createdAt: Date.now(), updatedAt: Date.now(), pv: 1, log: [], invite: inv.code,
         };
         if (teamNameTaken(name, data, regs, reg)) return fail(res, 409, `Ya existe un equipo llamado "${name}" en ${cat.name}`);
         addLog(reg, 'capitán', 'creada', `Inscripción creada por ${rep.name} (invitación ${inv.label})`);
@@ -327,7 +334,7 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    /* ---- Capitán: ingresar con código y clave ---- */
+    /* ---- Capitán: ingreso antiguo con código de equipo y clave (inscripciones creadas antes del código de acceso) ---- */
     if (action === 'login') {
       const id = String(b.id || '').trim().toUpperCase();
       const raw = id ? await redis(['HGET', K_INSC, id]) : null;
@@ -492,25 +499,59 @@ module.exports = async function handler(req, res) {
       return res.status(200).json({ regs: regs.map((r) => ({ ...publicReg(r), warn: regWarn(r, data, regs, bans) })).sort((a, z) => (z.updatedAt || 0) - (a.updatedAt || 0)), bans, invites });
     }
 
-    /* Invitación personal para un capitán: un solo uso y para una categoría */
+    /* Equipo invitado: la organización escribe el nombre del equipo y del representante, y se genera
+       un solo código de acceso. Con ese código el capitán entra a su inscripción (sin clave ni otro código). */
     if (action === 'invite') {
-      const data = await loadData();
-      const cat = data && data.torneos && data.torneos[b.tor] && data.torneos[b.tor].cats[b.cat];
-      if (!cat) return fail(res, 404, 'Categoría no encontrada');
-      const label = clean(b.label, 60);
-      if (label.length < 3) return fail(res, 400, 'Escriba a quién va dirigida la invitación (capitán o equipo)');
-      const existing = new Set((await allInvites()).map((i) => i.code));
-      if (existing.size >= 500) return fail(res, 429, 'Demasiadas invitaciones');
-      const code = newCode(existing, 8);
-      const inv = { tor: b.tor, cat: b.cat, label, createdAt: Date.now(), by: me, usedBy: null };
-      await redis(['HSET', K_INV, code, JSON.stringify(inv)]);
-      return res.status(200).json({ invite: { code, ...inv } });
+      return await withLock(async () => {
+        const data = await loadData();
+        const cat = data && data.torneos && data.torneos[b.tor] && data.torneos[b.tor].cats[b.cat];
+        if (!cat) return fail(res, 404, 'Categoría no encontrada');
+        const name = clean(b.name, 40), rep = cleanRep(b.rep);
+        if (!validTeamName(name)) return fail(res, 400, 'Escriba el nombre del equipo (2 a 40 letras)');
+        if (!validPersonName(rep.name)) return fail(res, 400, 'Escriba nombre y apellido del representante');
+        if (rep.phone && !validPhone(rep.phone)) return fail(res, 400, 'El teléfono del representante no es válido');
+        const [regs, invites] = await Promise.all([allRegs(), allInvites()]);
+        if (invites.length >= 500) return fail(res, 429, 'Demasiadas invitaciones');
+        if (regs.filter((r) => r.tor === b.tor).length >= MAX_REGS) return fail(res, 429, 'Se alcanzó el máximo de inscripciones');
+        const code = newCode(new Set(invites.map((i) => i.code)), 8);
+        const reg = {
+          id: newCode(new Set(regs.map((r) => r.id))), tor: b.tor, cat: b.cat, name, rep: { ...rep, doc: '' }, rep2: { name: '', phone: '', doc: '' },
+          crest: null, colors: '', players: [], bajas: [], status: 'borrador',
+          createdAt: Date.now(), updatedAt: Date.now(), pv: 1, log: [], invite: code,
+        };
+        if (teamNameTaken(name, data, regs, reg)) return fail(res, 409, `Ya existe un equipo llamado "${name}" en ${cat.name}`);
+        addLog(reg, me, 'creada', `Equipo invitado por la organización (representante: ${rep.name})`);
+        await putReg(reg);
+        const inv = { tor: b.tor, cat: b.cat, label: rep.name, team: name, createdAt: Date.now(), by: me, usedBy: reg.id, usedAt: Date.now() };
+        await redis(['HSET', K_INV, code, JSON.stringify(inv)]);
+        return res.status(200).json({ invite: { code, ...inv }, reg: { ...publicReg(reg), warn: [] } });
+      });
+    }
+
+    /* Nuevo código de acceso para un equipo (el capitán lo perdió o se filtró): el anterior deja de servir. */
+    if (action === 'newAccess') {
+      return await withLock(async () => {
+        const raw = await redis(['HGET', K_INSC, String(b.id || '')]);
+        if (!raw) return fail(res, 404, 'Inscripción no encontrada');
+        const reg = JSON.parse(raw);
+        const invites = await allInvites();
+        const old = invites.filter((i) => i.usedBy === reg.id);
+        const code = newCode(new Set(invites.map((i) => i.code)), 8);
+        const prev = old[0] || {};
+        const inv = { tor: reg.tor, cat: reg.cat, label: prev.label || reg.rep.name, team: reg.name, createdAt: Date.now(), by: me, usedBy: reg.id, usedAt: Date.now() };
+        for (const o of old) await redis(['HDEL', K_INV, o.code]);
+        await redis(['HSET', K_INV, code, JSON.stringify(inv)]);
+        reg.invite = code; reg.pv = (reg.pv || 1) + 1; delete reg.pass;
+        addLog(reg, me, 'clave', 'Nuevo código de acceso (el anterior ya no sirve)');
+        await putReg(reg);
+        return res.status(200).json({ invite: { code, ...inv }, removed: old.map((o) => o.code), reg: await withWarnings(reg) });
+      });
     }
 
     if (action === 'invDel') {
       const inv = await getInv(b.code);
       if (!inv) return fail(res, 404, 'Invitación no encontrada');
-      if (inv.usedBy) return fail(res, 409, 'Esta invitación ya fue usada; elimine la inscripción si es necesario');
+      if (inv.usedBy) return fail(res, 409, 'Este código ya tiene su inscripción; elimine la inscripción si es necesario');
       await redis(['HDEL', K_INV, inv.code]);
       return res.status(200).json({ ok: true });
     }
@@ -602,27 +643,18 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    if (action === 'resetPin') {
-      if (typeof b.pass !== 'string' || b.pass.length < 6) return fail(res, 400, 'La clave debe tener al menos 6 caracteres');
-      return await withLock(async () => {
-        const raw = await redis(['HGET', K_INSC, String(b.id || '')]);
-        if (!raw) return fail(res, 404, 'Inscripción no encontrada');
-        const reg = JSON.parse(raw);
-        reg.pass = hashPass(b.pass); reg.pv = (reg.pv || 1) + 1;
-        addLog(reg, me, 'clave', 'Clave del capitán restablecida');
-        await putReg(reg);
-        return res.status(200).json({ reg: publicReg(reg) });
-      });
-    }
-
     if (action === 'unban') {
       await redis(['HDEL', K_BANS, String(b.key || '')]);
       return res.status(200).json({ ok: true });
     }
 
     if (action === 'remove') {
-      await redis(['HDEL', K_INSC, String(b.id || '')]);
-      return res.status(200).json({ ok: true });
+      const id = String(b.id || '');
+      await redis(['HDEL', K_INSC, id]);
+      // Su código de acceso deja de existir
+      const gone = (await allInvites()).filter((i) => i.usedBy === id).map((i) => i.code);
+      if (gone.length) await redis(['HDEL', K_INV, ...gone]);
+      return res.status(200).json({ ok: true, removed: gone });
     }
 
     return fail(res, 400, 'Acción no válida');

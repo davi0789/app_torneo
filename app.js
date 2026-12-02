@@ -169,7 +169,7 @@ const isMyMatch = (m) => !!(m && isRef() && m.ref === auth.user);
 const canEditMatch = (m) => !!m && (isAdmin() || (isMyMatch(m) && m.status !== 'done'));
 const signedIn = () => isAdmin() || isRef();
 // El acceso de organizadores solo se muestra entrando por /admin (o ?admin)
-// Entrada fija de capitanes (sin botón público): /capitan → ingreso con código de equipo y clave
+// Entrada fija de capitanes (sin botón público): /capitan → ingreso con el código de acceso
 const CAP_URL = /\/capitan\/?$/.test(location.pathname);
 const ADMIN_URL = /\/admin\/?$/.test(location.pathname) || /(^|[?&#])admin(\b|$)/.test(location.search + location.hash);
 const showAccess = () => signedIn() || ADMIN_URL;
@@ -2890,7 +2890,7 @@ const toLocalInput = (ms) => { if (!ms) return ''; const d = new Date(ms); retur
 const regCat = (r) => (r && S.torneos[r.tor] && S.torneos[r.tor].cats[r.cat]) || null;
 const INSC_STATUS = { borrador: ['Borrador', 'b-pend'], enviada: ['Por revisar', 'b-warn'], observada: ['Con observaciones', 'b-bad'], aprobada: ['Aprobada', 'b-ok'], rechazada: ['Rechazada', 'b-bad'] };
 const inscBadge = (r) => { const [l, c] = INSC_STATUS[r.status] || [r.status, 'b-pend']; return `<span class="badge ${c}">${r.status === 'enviada' && r.approvedAt ? 'Cambios por revisar' : l}</span>`; };
-const LOG_TXT = { editado: '🛠️ Editado por la organización', eliminado: '🗑️ Equipo eliminado', creada: '🆕 Creada', enviada: '📨 Enviada', cambio: '✏️ Cambio', baja: '➖ Baja', aprobada: '✅ Aprobada', observada: '⚠️ Observación', rechazada: '❌ Rechazada', clave: '🔑 Clave' };
+const LOG_TXT = { editado: '🛠️ Editado por la organización', eliminado: '🗑️ Equipo eliminado', creada: '🆕 Creada', enviada: '📨 Enviada', cambio: '✏️ Cambio', baja: '➖ Baja', aprobada: '✅ Aprobada', observada: '⚠️ Observación', rechazada: '❌ Rechazada', clave: '🔑 Código de acceso' };
 const logItem = (l) => `<li><span class="grow"><b>${LOG_TXT[l.t] || esc(l.t)}</b>${l.text ? ' · ' + esc(l.text) : ''}<br><small>${fmtWhen(l.at)} · ${esc(l.by)}</small></span></li>`;
 
 async function inscCall(body, token) {
@@ -2903,7 +2903,7 @@ async function inscCall(body, token) {
   return { status: r.status, j: j || {} };
 }
 
-/* ---- Sesión del capitán (código + clave) ---- */
+/* ---- Sesión del capitán (código de acceso) ---- */
 const CAP_KEY = 'torneo-cap';
 let capAuth = null;
 try { capAuth = JSON.parse(localStorage.getItem(CAP_KEY)); } catch (e) { /* nada */ }
@@ -2913,7 +2913,7 @@ function setCap(a, reg = null) {
   try { if (a) localStorage.setItem(CAP_KEY, JSON.stringify(a)); else localStorage.removeItem(CAP_KEY); } catch (e) { /* nada */ }
 }
 const capCall = (body) => inscCall(body, capAuth && capAuth.token);
-function capGone(j) { setCap(null); if (modal && modal.type === 'cap') modal = { type: 'cap' }; renderModal(); toast((j && j.error) || 'Ingrese de nuevo con su código y clave'); }
+function capGone(j) { setCap(null); if (modal && modal.type === 'cap') modal = { type: 'cap' }; renderModal(); toast((j && j.error) || 'Ingrese de nuevo con su código de acceso'); }
 
 async function capLoad() {
   try {
@@ -2953,56 +2953,48 @@ function capHTML() {
 function capStartHTML() {
   const inv = modal.inv;
   let nueva;
-  if (!inv) {
+  if (!inv || inv.used) {
     nueva = `<div class="card" style="margin-top:12px">
-      <h3 style="margin-top:0">Inscribir un equipo</h3>
-      <p class="muted" style="font-size:14px">La inscripción es <b>solo con invitación</b>: la organización envía a cada capitán un enlace personal. Si le dieron el código de invitación, escríbalo aquí.</p>
+      <h3 style="margin-top:0">Ingresar a mi inscripción</h3>
+      <p class="muted" style="font-size:14px">Escriba el <b>código de acceso</b> que le dio la organización. Es lo único que necesita, desde cualquier teléfono.</p>
       <form id="capInvForm" autocomplete="off">
-        <label class="fl">Código de invitación<input id="ci-code" maxlength="12" autocapitalize="characters" spellcheck="false" placeholder="Ej: K7P2-QX9M" value="${esc(modal.invCode || '')}" required></label>
-        <div style="height:10px"></div><button class="btn block" type="submit">Continuar</button>
+        <label class="fl">Código de acceso<input id="ci-code" maxlength="12" autocapitalize="characters" spellcheck="false" placeholder="Ej: K7P2-QX9M" value="${esc(modal.invCode || '')}" required></label>
+        <div style="height:10px"></div><button class="btn block" type="submit">Entrar</button>
       </form>
+      <p class="muted" style="font-size:13px;margin-bottom:0">¿Perdió su código? Pídalo a la organización.</p>
     </div>`;
-  } else if (inv.used) {
-    nueva = '<div class="note warn" style="margin-top:12px">Esta invitación ya se usó para inscribir un equipo. Ingrese abajo con el <b>código del equipo</b> y su <b>clave</b>.</div>';
   } else if (!inv.open) {
     nueva = `<div class="note warn" style="margin-top:12px">${inv.notYet && inv.from ? `La inscripción de <b>${esc(inv.catName)}</b> abre el <b>${fmtWhen(inv.from)}</b>. Vuelva a abrir este enlace ese día.` : `La inscripción de <b>${esc(inv.catName)}</b> no está abierta en este momento. Consulte a la organización.`}</div>`;
   } else {
     nueva = `<div class="card" style="margin-top:12px">
       <h3 style="margin-top:0">Nueva inscripción · ${esc(inv.catName)}</h3>
       <div class="note">✉️ Invitación para <b>${esc(inv.label)}</b>${inv.until ? `<br>Inscripción abierta hasta el <b>${fmtWhen(inv.until)}</b>` : ''}</div>
-      <p class="muted" style="font-size:14px">Cree la inscripción y después agregue a sus jugadores. Recibirá un <b>código de equipo</b>: con ese código y su clave podrá volver a entrar desde cualquier teléfono. La invitación sirve una sola vez.</p>
+      <p class="muted" style="font-size:14px">Cree la inscripción y después agregue a sus jugadores. Para volver a entrar desde cualquier teléfono use este mismo código: <b class="code">${invPretty(inv.invite)}</b></p>
       <form id="capNewForm" autocomplete="off">
         <label class="fl">Nombre del equipo<input id="cn-name" maxlength="40" placeholder="Ej: Los Tigres" required></label>
         <label class="fl">Representante propietario <small>(nombre y apellido)</small><input id="cn-rep" maxlength="60" required></label>
         <label class="fl">Teléfono del representante<input id="cn-phone" type="tel" inputmode="tel" maxlength="20" placeholder="Ej: 7777-7777" required></label>
-        <label class="fl">Cree una clave <small>(mínimo 6 caracteres, solo usted la sabrá)</small><input id="cn-pass" type="password" autocomplete="new-password" minlength="6" required></label>
         <div style="height:10px"></div><button class="btn block" type="submit">Crear inscripción</button>
       </form>
     </div>`;
   }
   return `<div class="mb">
     ${nueva}
-    <div class="card">
-      <h3 style="margin-top:0">Ya tengo mi equipo inscrito</h3>
-      <form id="capLoginForm" autocomplete="on">
-        <div class="grid2">
-          <label class="fl">Código del equipo<input id="cl-id" name="username" maxlength="6" autocapitalize="characters" spellcheck="false" placeholder="Ej: MJGVDH" required></label>
-          <label class="fl">Clave<input id="cl-pass" name="password" type="password" autocomplete="current-password" required></label>
-        </div>
-        <div style="height:10px"></div><button class="btn ghost block" type="submit">Ingresar</button>
-      </form>
-      <p class="muted" style="font-size:13px;margin-bottom:0">¿Olvidó su clave? Pida a la organización que se la restablezca.</p>
-    </div>
     <button class="btn ghost block sm" data-a="openRules">📜 Ver reglamento</button>
   </div>`;
 }
-/** Revisa un código de invitación y muestra el formulario de inscripción. */
+/** Revisa un código de acceso: si ya tiene su inscripción entra directo; si es una invitación sin usar, muestra el formulario. */
 async function checkInvite(code) {
   const c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (c.length !== 8) return toast('El código de invitación tiene 8 letras y números');
+  if (c.length !== 8) return toast('El código de acceso tiene 8 letras y números');
   try {
     const { status, j } = await inscCall({ action: 'checkInvite', invite: c });
-    if (status !== 200) return toast(j.error || 'Código de invitación no válido');
+    if (status !== 200) return toast(j.error || 'Código de acceso no válido');
+    if (j.token && j.reg) {
+      setCap({ id: j.reg.id, token: j.token, name: j.reg.name }, j.reg);
+      modal = { type: 'cap' }; renderModal(); render(); toast(`👋 ${j.reg.name}`);
+      return;
+    }
     if (modal && modal.type === 'cap') { modal.inv = j; modal.invCode = c; renderModal(); }
   } catch (e) { toast('Sin conexión. Intente de nuevo.'); }
 }
@@ -3013,26 +3005,27 @@ const invPretty = (c) => String(c).slice(0, 4) + '-' + String(c).slice(4);
 const invLink = (c) => `${location.origin}/?i=${invPretty(c)}`;
 function invText(inv) {
   const tor = S.torneos[inv.tor], c = tor && tor.cats[inv.cat], cfg = inscOf(c);
-  return `Hola ${inv.label} 👋\nEsta es su invitación para inscribir su equipo en *${tor ? tor.name : 'el torneo'}* · ${c ? c.name : ''}.\n\n👉 ${invLink(inv.code)}\n\nCódigo de invitación: ${invPretty(inv.code)}\n${cfg.from && cfg.from > Date.now() ? `La inscripción abre el ${fmtWhen(cfg.from)}.\n` : ''}${cfg.until ? `Inscripción abierta hasta el ${fmtWhen(cfg.until)}.\n` : ''}El enlace es personal y sirve una sola vez: no lo comparta.\n\nDespués, para volver a entrar a su inscripción: ${location.origin}/capitan (con el código de su equipo y su clave).`;
+  const when = `${cfg.from && cfg.from > Date.now() ? `La inscripción abre el ${fmtWhen(cfg.from)}.\n` : ''}${cfg.until ? `Inscripción abierta hasta el ${fmtWhen(cfg.until)}.\n` : ''}`;
+  if (!inv.usedBy) return `Hola ${inv.label} 👋\nEsta es su invitación para inscribir su equipo en *${tor ? tor.name : 'el torneo'}* · ${c ? c.name : ''}.\n\n👉 ${invLink(inv.code)}\n\nCódigo de acceso: *${invPretty(inv.code)}*\n${when}Con este mismo código vuelve a entrar desde cualquier teléfono. No lo comparta.`;
+  return `Hola ${inv.label} 👋\nSu equipo *${inv.team || ''}* fue registrado en *${tor ? tor.name : 'el torneo'}* · ${c ? c.name : ''}.\n\nPara agregar a sus jugadores entre aquí:\n👉 ${invLink(inv.code)}\n\nO escriba en ${location.origin}/capitan su código de acceso: *${invPretty(inv.code)}*\n${when}Es lo único que necesita, desde cualquier teléfono. No lo comparta.`;
 }
 function invShare(inv, how) {
   const text = invText(inv);
   if (how === 'wa') { window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank'); return; }
-  const fallback = () => askText('Copie el enlace de invitación:', { title: '📋 Enlace', value: invLink(inv.code), ok: 'Listo' });
-  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast('📋 Invitación copiada. Péguela en WhatsApp o SMS.'), fallback);
+  const fallback = () => askText(`Código de acceso: ${invPretty(inv.code)}\n\nCopie el enlace:`, { title: '📋 Código de acceso', value: invLink(inv.code), ok: 'Listo' });
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast('📋 Mensaje copiado. Péguelo en WhatsApp o SMS.'), fallback);
   else fallback();
 }
 function invitesHTML() {
   const list = inscInvites.filter((i) => i.tor === S.tor && i.cat === S.cat);
-  const pend = list.filter((i) => !i.usedBy).length;
-  return `<div class="cr-lbl" style="margin-top:14px">✉️ Invitaciones a capitanes${list.length ? ` <small>· ${pend} sin usar</small>` : ''}</div>
-    <p class="muted" style="font-size:13px;margin:0 0 8px">Solo quien tenga una invitación puede inscribir un equipo. Cada invitación sirve una vez y es para esta categoría.</p>
-    <button class="btn block sm" data-a="invNew">✉️ Invitar a un capitán</button>
-    ${list.map((i) => `<div class="org"><span class="grow"><b>${esc(i.label)}</b><br><small><span class="code">${invPretty(i.code)}</span> · ${i.usedBy ? `✅ usada: ${esc(i.team || i.usedBy)}` : 'pendiente'}</small></span>
-      ${i.usedBy ? '' : `<span class="row" style="flex-wrap:nowrap;flex:none">
+  return `<div class="cr-lbl" style="margin-top:14px">🔑 Códigos de acceso de capitanes${list.length ? ` <small>· ${list.length}</small>` : ''}</div>
+    <p class="muted" style="font-size:13px;margin:0 0 8px">Escriba el equipo y su representante: se genera un código de acceso. El capitán solo necesita ese código para entrar y agregar a sus jugadores.</p>
+    <button class="btn block sm" data-a="invNew">➕ Registrar equipo y generar código</button>
+    ${list.map((i) => `<div class="org"><span class="grow"><b>${esc(i.team || i.label)}</b>${i.team ? ` <small>· ${esc(i.label)}</small>` : ''}<br><small><span class="code">${invPretty(i.code)}</span> · ${i.usedBy ? '✅ equipo creado' : 'pendiente de inscribir'}</small></span>
+      <span class="row" style="flex-wrap:nowrap;flex:none">
         <button class="btn ghost sm" data-a="invWa" data-c="${i.code}" aria-label="Enviar por WhatsApp">💬</button>
         <button class="btn ghost sm" data-a="invCopy" data-c="${i.code}" aria-label="Copiar">📋</button>
-        <button class="btn danger sm" data-a="invDel" data-c="${i.code}" aria-label="Anular">🗑️</button></span>`}</div>`).join('')}`;
+        ${i.usedBy ? '' : `<button class="btn danger sm" data-a="invDel" data-c="${i.code}" aria-label="Anular">🗑️</button>`}</span></div>`).join('')}`;
 }
 
 /** Qué puede cambiar el capitán ahora (el servidor aplica las mismas reglas). */
@@ -3101,6 +3094,7 @@ function capEditorHTML() {
   </div>
   <div class="mf">
     ${P.edit ? send : ''}
+    ${capReg && capReg.invite ? `<small class="muted" style="text-align:center">🔑 Su código de acceso: <b class="code">${invPretty(capReg.invite)}</b></small>` : ''}
     <div class="row"><button class="btn ghost sm" data-a="openRules">📜 Reglamento</button><button class="btn ghost sm" data-a="capLogout">Salir</button></div>
   </div>`;
 }
@@ -3277,7 +3271,7 @@ function inscAdminHTML(id) {
   const canApprove = r.sentAt && (r.status === 'enviada' || r.status === 'observada');
   return `${head(esc(r.name))}
   <div class="mb">
-    <div class="row" style="align-items:center;margin:12px 0 10px">${inscBadge(r)}<small>Código <b class="code">${esc(r.id)}</b> · ${esc(c ? c.name : '¿categoría eliminada?')}${r.sentAt ? ' · enviada ' + fmtWhen(r.sentAt) : ''}</small></div>
+    <div class="row" style="align-items:center;margin:12px 0 10px">${inscBadge(r)}<small>${r.invite ? `Código de acceso <b class="code">${invPretty(r.invite)}</b>` : `Código <b class="code">${esc(r.id)}</b>`} ·${esc(c ? c.name : '¿categoría eliminada?')}${r.sentAt ? ' · enviada ' + fmtWhen(r.sentAt) : ''}</small></div>
     <div class="crest-edit" style="grid-template-columns:72px 1fr">
       <div class="crest-prev" style="width:72px;height:80px">${crestPreview(r.crest, r.name)}</div>
       <div style="font-size:14px">🎽 <b>Uniforme:</b> ${esc(r.colors || '—')}<br>
@@ -3300,7 +3294,8 @@ function inscAdminHTML(id) {
       ${!r.approvedAt && r.status !== 'rechazada' ? `<button class="btn danger sm" data-a="inscReview" data-st="rechazada" data-id="${esc(r.id)}">❌ Rechazar</button>` : ''}
     </div>
     <div class="row">
-      <button class="btn ghost sm" data-a="inscPin" data-id="${esc(r.id)}">🔑 Restablecer clave</button>
+      ${r.invite ? `<button class="btn ghost sm" data-a="invWa" data-c="${esc(r.invite)}">💬 Enviar código</button>` : ''}
+      <button class="btn ghost sm" data-a="inscPin" data-id="${esc(r.id)}">🔑 Nuevo código</button>
       ${!r.approvedAt ? `<button class="btn danger sm" data-a="inscRemove" data-id="${esc(r.id)}">🗑️ Eliminar</button>` : ''}
     </div>
   </div>`;
@@ -3360,7 +3355,7 @@ function rulesBody(text) {
 function rulesHTML() {
   const tor = TOR(), cfg = inscOf();
   const sys = [
-    'Solo pueden inscribir equipos los capitanes que reciben una invitación personal de la organización (sirve una sola vez).',
+    'Solo pueden inscribir equipos los capitanes que reciben de la organización un código de acceso personal para su equipo.',
     `Cada equipo inscribe de ${cfg.min} a ${cfg.max} jugadores.`,
     'Un jugador solo puede estar en un equipo del torneo (en cualquier categoría). Si ya aparece en otro equipo, el sistema no lo deja inscribir y el jugador debe decidir en cuál participará. Si son dos personas con el mismo nombre, se diferencian con el DUI y la organización lo verifica.',
     'Para dar de baja a un jugador hay que escribir el motivo. El jugador dado de baja queda intransferible: no puede volver a inscribirse en ningún equipo.',
@@ -3411,10 +3406,10 @@ function inscConfigCard(online = true) {
     <small>Hora de este teléfono. El cierre lo aplica el servidor aunque el capitán tenga la pantalla abierta.</small>
   </div>`;
 }
-/** Reglamento del torneo. Si nunca se ha escrito uno, se usa el del Campeonato de Futbolito Perquín 2026. */
+/** Reglamento del torneo. Si nunca se ha escrito uno, se usa el del Campeonato de Futbolito Perquín 26/27. */
 const strHash = (s) => hash36(String(s).replace(/\r/g, '').trim());
 /** Versiones anteriores del reglamento modelo: si el torneo guardó una sin modificarla, se muestra la vigente. */
-const OLD_TEMPLATES = new Set(['ozxzcr']);
+const OLD_TEMPLATES = new Set(['ozxzcr', 'w9b0uk']); // 2026 y el borrador con los acuerdos de la reunión
 const rulesText = (tor) => (tor.rules == null || OLD_TEMPLATES.has(strHash(tor.rules)) ? RULES_TEMPLATE : tor.rules);
 function rulesCard() {
   return `<div class="card">
@@ -3429,54 +3424,49 @@ function rulesCard() {
 }
 
 const RULES_TEMPLATE = `# Generalidades
-- Como estructura partidaria de Nuevas Ideas en el Distrito de Perquín, se realizará la planificación, organización, coordinación y ejecución del campeonato de futbolito, que se regirá por lo siguiente.
-- El campeonato se desarrollará por medio de esta plataforma digital, abierta a todos los participantes y a todo el que quiera dar seguimiento permanente al evento.
-- Se convocará a una reunión previa con todos los interesados en formar equipos. Entre los asistentes se formará un comité organizador, integrado por las diferentes categorías, con voz y voto en todo lo relacionado con la estructura, forma y bases de competencia.
-- Se presentará un borrador que, en la primera reunión, deberá considerar todas las opciones de fondo posibles para lograr una mejor organización.
-- De los representantes se nombrará una junta directiva con voz y voto para la toma de decisiones, dentro de lo acordado al inicio.
-- Cada miembro de la junta directiva velará por los intereses del torneo de forma íntegra, sin salirse de los lineamientos, bases y reglamento aprobados.
-- La junta directiva general se reunirá una vez a la semana para realizar las programaciones y verificar resultados.
+- Como estructura partidaria de Nuevas Ideas en el Distrito de Perquín, se realizará la planificación, organización, coordinación y ejecución del campeonato de futbolito, en el cual se regirá por lo siguiente.
+- El campeonato se desarrollará por medio de una plataforma digital, la cual será expuesta a todos los participantes y estará accesible para todo el que quiera dar seguimiento permanente al evento.
+- Se convocará a una reunión previa a todos los interesados en formar equipos y entre los asistentes se formará un comité organizador, integrado por las diferentes categorías a participar, que tendrá voz y voto para la toma de decisiones en todo lo relacionado a la estructura, forma y bases de competencia que regirán el campeonato.
+- Se presentará un borrador el cual, en la primera reunión, deberá considerar todas las opciones de fondo que se puedan para lograr una mejor organización del mismo.
+- Se nombrará de los representantes una junta directiva, quienes tendrán voz y voto para la toma de decisiones dentro de lo acordado al inicio.
+- Cada miembro de la junta directiva deberá velar por los intereses del torneo de una forma íntegra, sin salirse de los lineamientos, bases y reglamento ya aprobado, por lo que se deberán sujetar a lo estricto.
+- La junta directiva general se deberá reunir una vez a la semana para realizar las programaciones y verificar resultados.
 
 # Equipos e inscripción
-- Cada equipo inscribirá un representante propietario y un suplente. El suplente actuará únicamente cuando el propietario no esté.
-- En las categorías Juvenil y Libre, los participantes deberán pertenecer al municipio de Perquín. También podrán participar quienes vivan permanentemente en el municipio.
-- En la categoría Femenino las jugadoras son libres: pueden ser de otros municipios.
-- La inscripción se realizará por medio de esta plataforma, a partir del día 25 y hasta la fecha de cierre que anuncie la organización, con toda la información que se requiera.
+- Cada uno de los equipos participantes deberá inscribir un representante propietario y un suplente; el suplente hará las veces únicamente en casos que el propietario no estuviere.
+- Los participantes deberán pertenecer al municipio de Perquín; sí podrán participar aquellos que estén viviendo permanentemente en el municipio.
+- La inscripción de los participantes se realizará a partir del día 25 de noviembre de 2026, por medio de la plataforma brindada a los equipos, con toda la información que se requiera.
 - El mínimo de jugadores será de 5 y el máximo a inscribir será de 8.
-- Se permitirá inscribir y desinscribir jugadores durante toda la primera vuelta. Los jugadores desinscritos quedan intransferibles y no podrán jugar en otros equipos.
-- Durante la primera vuelta, si el equipo tiene cupos vacíos, se podrá inscribir a un jugador el mismo día del partido, antes de que juegue.
-- El jugador desinscrito conserva los goles que anotó. Si otro jugador ocupa su número, comienza con cero goles.
-- Toda inscripción se hará por medios digitales, por el encargado de realizar cambios en el sistema, y deberá tener la aprobación de los organizadores.
-- Al desinscribir a un jugador se deberá justificar el motivo por el cual ya no participará.
-- Cada equipo presentará un logo y los colores de uniforme a utilizar; de preferencia camisas numeradas, y el mismo jugador usará siempre el mismo número en todo el campeonato.
-- Si el equipo no se presenta debidamente identificado con su uniforme, será causal de pérdida de puntos.
-- El sistema muestra a qué equipo pertenece cada jugador y detectará si un jugador intenta inscribirse en dos equipos; se le consultará al jugador en cuál equipo desea participar.
-- El representante será el responsable de recibir y entregar los chalecos.
+- Se permitirá a los equipos inscribir y desinscribir jugadores durante toda la primera vuelta, quedando los desinscritos intransferibles sin poder jugar en otros equipos, salvo casos especiales justificables.
+- Toda inscripción se realizará por los medios digitales, con el encargado de poder realizar cambios en el sistema, y deberá tener la aprobación de los organizadores.
+- Al momento de desinscribir a un jugador se deberá justificar el motivo por el cual ya no participará.
+- Cada equipo deberá presentar un logo, colores de uniforme a utilizar, de preferencia camisas numeradas, y siempre el mismo jugador utilizará el mismo número en todo el campeonato.
+- Si el equipo no anda debidamente identificado con su uniforme será causal de pérdida de puntos. El uniforme contará considerando solo camisas, no así pantalones; sin embargo, los equipos deberán portar pants, short, calzoneta o licras, de acuerdo a lo considerado, y zapatillas cómodas. Se prohíben en todo caso zapatos rústicos o de cubo.
+- El sistema detectará si un jugador se trata de inscribir en dos equipos, por lo que se le consultará al jugador en cuál equipo desea participar.
 
 # Formato de competencia
-- Se jugará en dos grupos, a dos vueltas (primera y segunda vuelta). Luego vienen la clasificación y las finales.
-- Clasificarán los dos equipos de mayor puntuación de cada grupo.
-- En caso de empate, para efectos de clasificación se definirá por diferencia de goles.
-- Las semifinales serán cruzadas entre grupos (1° de un grupo contra 2° del otro) y, junto con la final, se jugarán a ida y vuelta como una liguilla.
-- En semifinales y finales solo cuentan los puntos (3 por partido ganado, 1 por empate); los goles no cuentan. Si la serie termina empatada en puntos, se define por penales al final del partido de vuelta.
+- Las fases de clasificación se determinarán de acuerdo a la cantidad de equipos que se inscriban: dos grupos para la categoría Libre, un solo grupo para la categoría Femenina y un solo grupo para los Juveniles.
+- Para las categorías Femenino y Juvenil se jugará todos contra todos, a dos vueltas, y clasificarán de acuerdo al puntaje los primeros 4 lugares, jugando las semifinales entre el primero y el cuarto, y la segunda semifinal entre el segundo y el tercer lugar. En semifinales no contará el gol de diferencia.
+- Para la categoría Libre se jugará a 2 vueltas de clasificación en dos grupos distintos.
+- Clasificarán tres equipos de la categoría Libre de cada grupo, los de mayor puntuación durante el campeonato. Los que queden en primer lugar estarán clasificados para la semifinal; el segundo y tercero de cada grupo jugarán una clasificación de la siguiente forma: el segundo del grupo A vs el tercero del grupo B, y el segundo del grupo B vs el tercero del grupo A. En estos partidos no contará el gol de diferencia, solo puntos, y si existiere empate al final del segundo partido habrá dos tiempos extra y, si persiste el empate, tiros de penalti.
+- En caso de existir empate para efectos de clasificación se hará por diferencia de goles.
 
 # Partidos
-- Para su identificación, los jugadores titulares y suplentes deberán presentarse al terreno de juego para el reconocimiento del árbitro. El careo se hará 10 minutos antes de iniciar el juego.
-- Al inicio del partido el árbitro registra qué jugadores están presentes y cuáles no.
-- Después de la hora programada se esperará a los equipos un máximo de 15 minutos.
-- Un partido podrá iniciar con un mínimo de TRES jugadores. Si un equipo tiene menos integrantes presentes que los de cancha, el árbitro deja constancia de que inicia con los que tenga, siempre que sean al menos tres; de lo contrario, el equipo pierde por default.
+- Para su identificación, los jugadores deberán presentarse al terreno de juego, tanto titulares como suplentes, para el reconocimiento del árbitro. El respectivo careo se hará 10 minutos antes de iniciar el juego.
+- Después de la hora señalada se hará una espera de 15 minutos a los equipos participantes; ese será el máximo.
+- Un partido se podrá iniciar con un número mínimo de TRES jugadores; de lo contrario pierde por default.
 - No habrá límite de cambios durante el partido.
-- Se jugarán dos tiempos de 30 minutos, con un descanso máximo de 5 minutos después del primer tiempo.
+- Se jugarán dos tiempos de 30 minutos, y se dará un descanso de 5 minutos máximo después del primer tiempo.
 
 # Pérdida de partidos
-- Todo equipo perderá el juego a favor de su contrincante, al que se adjudicarán los tres puntos, cuando no se presente a la hora indicada, por conductas inapropiadas o por agresión al árbitro.
-- Cuando un equipo pierda el juego por estas causas, el resultado será de dos a cero a favor de su adversario, anotando los goles al capitán.
-- El equipo que no se presente a 3 juegos consecutivos del campeonato quedará automáticamente fuera.
-- No se aceptan reclamos sobre el trámite del partido. Toda apelación se hará en reunión con las partes involucradas, con elementos justificables.
-- Los árbitros rendirán ante el comité, únicamente en las reuniones, un informe de todos los incidentes del partido.
+- Todo equipo perderá el juego a favor de su contrincante, al que se adjudicarán los tres puntos, cuando: no se presente a la hora indicada, por conductas inapropiadas, por agresión al árbitro, o por jugadores bajo los efectos del alcohol u otra sustancia.
+- En caso de que un equipo pierda el juego, el resultado será de dos a cero a favor de su adversario, anotando los goles al jugador o jugadora que el equipo designe.
+- En caso de existir en un partido dos expulsados, se pierde el partido por default.
+- El equipo que no se presente a 3 juegos consecutivos de campeonato quedará automáticamente fuera.
+- No se aceptan reclamos sobre el trámite del partido. Toda apelación se hará en reunión con las partes involucradas, teniendo elementos justificables.
+- Los árbitros deberán rendir ante el comité, únicamente en las reuniones, un informe de todos los incidentes que se aprecien en el desarrollo del partido.
 
-# Tarjeta blanca: 2 minutos fuera del terreno de juego
-- Durante esos 2 minutos el jugador no podrá jugar. Se aplica por:
+# Sanción de 2 minutos fuera del terreno de juego
 1. Entrar o salir sin autorización del árbitro.
 2. Botar el balón deliberadamente.
 3. Entrar cambiándose.
@@ -3485,20 +3475,19 @@ const RULES_TEMPLATE = `# Generalidades
 # Tarjetas amarillas
 1. Agresiones verbales y palabras obscenas.
 2. Falta física leve por conducta antideportiva.
+3. Dos tarjetas amarillas más roja: expulsión y 1 partido de suspensión.
+4. Una tarjeta amarilla más roja: 2 partidos de suspensión.
 
-# Expulsiones y suspensiones
-- Dos tarjetas amarillas en el mismo partido: expulsión y 1 partido de suspensión.
-- Una tarjeta amarilla más una roja: 2 partidos de suspensión.
-- Roja directa: 3 partidos de suspensión.
-- Roja con agresiones: expulsión de todo el campeonato.
-- Las suspensiones se cumplen en los siguientes partidos que juegue el equipo.
+# Tarjetas rojas
+1. Roja directa: 5 partidos de suspensión.
+2. Roja directa y agresiones graves: expulsión de todo el campeonato.
 
 # Reglas de juego
-1. Toda mano y falta grave dentro del área será sancionada como penal, sin ningún jugador o jugadora en la portería.
-2. No se permite invadir el área pequeña por más de 5 segundos; si ocurre, el equipo contrario tendrá un tiro libre desde el centro de la cancha con un jugador estático cubriendo la portería.
-3. Todo balón de saque de meta no debe sobrepasar la media cancha; si lo hace, será posesión del equipo contrario.
-4. Los saques de banda serán en contacto con el piso, sujetando el balón con la mano y golpeándolo de forma rasante.
-5. No está permitido que el jugador se sujete de la malla; hacerlo será falta sancionada por el árbitro.`;
+1. Toda mano y falta grave dentro del área será sancionada como penalti por parte del árbitro, sin ningún jugador o jugadora en la portería. El área a considerar es la marcada por la línea de tres puntos de básquetbol.
+2. No se permite invadir el área pequeña del terreno de juego por un tiempo de 5 segundos; si se hace, el equipo contrario tendrá derecho a un tiro libre desde el centro de la cancha con un jugador estático cubriendo la portería en posición de firme.
+3. Todo balón de saque de meta no debe sobrepasar la media cancha; si se hace, será posesión del equipo contrario.
+4. Los saques de banda serán en contacto con el piso, sujetando el balón con la mano y golpeándolo de una forma rasante.
+5. No está permitido que el jugador se sujete de la malla; eso conlleva una falta sancionada por parte del árbitro, por un tiempo de 5 segundos máximo.`;
 
 
 /* ---------------- Eventos ---------------- */
@@ -3561,7 +3550,7 @@ const actions = {
   capOpen: () => { modal = { type: 'cap' }; if (capAuth) capReg = null; renderModal(); if (capAuth) capLoad(); },
   capSave: (d) => capSave(!!d.send),
   capBaja: (d) => capBaja(d.n),
-  capLogout: () => ask('Saldrá de la inscripción en este teléfono. Para volver a entrar necesitará su código y su clave.', { title: 'Salir', ok: 'Salir' }).then((ok) => {
+  capLogout: () => ask('Saldrá de la inscripción en este teléfono. Para volver a entrar necesitará su código de acceso.',{ title: 'Salir', ok: 'Salir' }).then((ok) => {
     if (!ok) return;
     setCap(null); modal = { type: 'cap' }; renderModal(); render(); toast('Salió de la inscripción');
   }),
@@ -3590,14 +3579,17 @@ const actions = {
     } catch (e) { toast('Sin conexión'); }
   },
   inscPin: async (d) => {
-    const pass = await askText('Nueva clave para el capitán (mínimo 6 caracteres). Entréguesela personalmente o por un medio seguro.', { title: '🔑 Restablecer clave', ok: 'Guardar' });
-    if (pass == null) return;
-    if (pass.length < 6) return toast('La clave debe tener al menos 6 caracteres');
+    if (!(await ask('Se generará un código de acceso nuevo. El código anterior dejará de funcionar y el capitán tendrá que entrar con el nuevo.', { title: '🔑 Nuevo código de acceso', ok: 'Generar' }))) return;
     try {
-      const { status, j } = await admInsc({ action: 'resetPin', id: d.id, pass });
+      const { status, j } = await admInsc({ action: 'newAccess', id: d.id });
       if (status === 401) return sessionExpired();
       if (status !== 200) return toast(j.error || 'No se pudo cambiar');
-      replaceReg(j.reg); renderModal(); toast(`✅ Clave cambiada. Código: ${d.id}`);
+      replaceReg(j.reg);
+      inscInvites = [j.invite].concat(inscInvites.filter((x) => !(j.removed || []).includes(x.code)));
+      renderModal(); render();
+      const how = await askChoice(`Nuevo código de acceso de ${j.invite.team}:\n\n${invPretty(j.invite.code)}`,
+        [{ key: 'W', label: '💬 Enviar por WhatsApp', value: 'wa' }, { key: 'C', label: '📋 Copiar mensaje', value: 'copy', style: 'ghost' }], { title: '✅ Código generado', cancel: 'Después' });
+      if (how) invShare(j.invite, how);
     } catch (e) { toast('Sin conexión'); }
   },
   inscRemove: async (d) => {
@@ -3607,6 +3599,7 @@ const actions = {
     if (status === 401) return sessionExpired();
     if (status !== 200) return toast(j.error || 'No se pudo eliminar');
     inscList = (inscList || []).filter((x) => x.id !== d.id);
+    inscInvites = inscInvites.filter((x) => x.usedBy !== d.id);
     closeModal(); render(); toast('Inscripción eliminada');
   },
   inscAgreement: async () => {
@@ -3640,16 +3633,21 @@ const actions = {
     TOR().rules = RULES_TEMPLATE; save(); render(); toast('Reglamento cargado. Puede editarlo.');
   },
   invNew: async () => {
-    const label = await askText(`¿A quién va dirigida? Escriba el nombre del capitán y/o del equipo.\n\nCategoría: ${catName(S.cat)}`, { title: '✉️ Nueva invitación', placeholder: 'Ej: Juan López – Los Tigres', ok: 'Crear invitación' });
-    if (label == null) return;
-    if (label.trim().length < 3) return toast('Escriba el nombre del capitán o del equipo');
+    const name = await askText(`Nombre del equipo\n\nCategoría: ${catName(S.cat)}`, { title: '➕ Registrar equipo (1/3)', placeholder: 'Ej: Los Tigres', ok: 'Siguiente' });
+    if (name == null) return;
+    if (name.trim().length < 2) return toast('Escriba el nombre del equipo');
+    const rep = await askText(`Representante de ${name.trim()} (nombre y apellido)`, { title: '➕ Registrar equipo (2/3)', placeholder: 'Ej: Juan López', ok: 'Siguiente' });
+    if (rep == null) return;
+    if (rep.trim().length < 5) return toast('Escriba nombre y apellido del representante');
+    const phone = await askText('Teléfono del representante (opcional: el capitán también puede escribirlo después)', { title: '➕ Registrar equipo (3/3)', placeholder: 'Ej: 7777-7777', ok: 'Generar código' });
+    if (phone == null) return;
     try {
-      const { status, j } = await admInsc({ action: 'invite', tor: S.tor, cat: S.cat, label: label.trim() });
+      const { status, j } = await admInsc({ action: 'invite', tor: S.tor, cat: S.cat, name: name.trim(), rep: { name: rep.trim(), phone: phone.trim() } });
       if (status === 401) return sessionExpired();
-      if (status !== 200) return toast(j.error || 'No se pudo crear la invitación');
-      inscInvites.unshift(j.invite); render();
-      const how = await askChoice(`Invitación para ${j.invite.label}\n\n${invLink(j.invite.code)}\n\nEnvíela solo a esa persona.`,
-        [{ key: 'W', label: '💬 Enviar por WhatsApp', value: 'wa' }, { key: 'C', label: '📋 Copiar mensaje', value: 'copy', style: 'ghost' }], { title: '✅ Invitación creada', cancel: 'Después' });
+      if (status !== 200) return toast(j.error || 'No se pudo registrar el equipo');
+      inscInvites.unshift(j.invite); if (j.reg) replaceReg(j.reg); render();
+      const how = await askChoice(`${j.invite.team} · ${j.invite.label}\n\nCódigo de acceso: ${invPretty(j.invite.code)}\n\nEnvíelo solo al capitán. Con ese código entra y agrega a sus jugadores.`,
+        [{ key: 'W', label: '💬 Enviar por WhatsApp', value: 'wa' }, { key: 'C', label: '📋 Copiar mensaje', value: 'copy', style: 'ghost' }], { title: '✅ Equipo registrado', cancel: 'Después' });
       if (how) invShare(j.invite, how);
     } catch (e) { toast('Sin conexión'); }
   },
@@ -4222,13 +4220,13 @@ document.addEventListener('submit', async (e) => {
   if (e.target.id === 'loginForm') { e.preventDefault(); return doLogin(); }
   if (e.target.id === 'capNewForm') {
     e.preventDefault();
-    const body = { action: 'create', invite: modal.inv && modal.inv.invite, name: $('#cn-name').value.trim(), rep: { name: $('#cn-rep').value.trim(), phone: $('#cn-phone').value.trim() }, pass: $('#cn-pass').value };
+    const body = { action: 'create', invite: modal.inv && modal.inv.invite, name: $('#cn-name').value.trim(), rep: { name: $('#cn-rep').value.trim(), phone: $('#cn-phone').value.trim() } };
     try {
       const { status, j } = await inscCall(body);
       if (status !== 200) { if (status === 409 && modal.inv && /invitación/.test(j.error || '')) { modal.inv.used = true; renderModal(); } return toast(j.error || 'No se pudo crear la inscripción'); }
       setCap({ id: j.reg.id, token: j.token, name: j.reg.name }, j.reg);
       modal = { type: 'cap' }; renderModal(); render();
-      ask(`Su código de equipo es ${j.reg.id}\n\nAnótelo junto con su clave. Para volver a entrar desde cualquier teléfono: ${location.origin}/capitan\n\nAhora agregue a sus jugadores y envíe la inscripción.`, { title: '✅ Inscripción creada', ok: 'Entendido' });
+      ask(`Su código de acceso es ${invPretty(j.reg.invite)}\n\nAnótelo: es lo único que necesita para volver a entrar desde cualquier teléfono (${location.origin}/capitan).\n\nAhora agregue a sus jugadores y envíe la inscripción.`, { title: '✅ Inscripción creada', ok: 'Entendido' });
     } catch (err) { toast('Sin conexión. Intente de nuevo.'); }
     return;
   }
