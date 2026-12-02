@@ -27,6 +27,15 @@ const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toL
 const clean = (s, max = 60) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
 const digits = (s) => String(s || '').replace(/\D/g, '');
 const fail = (res, code, error, extra) => res.status(code).json({ error, ...extra });
+/**
+ * Usuario del representante: su primer nombre y un apellido (ej. "Juan López" para "Juan Carlos López Martínez").
+ * Se acepta el primer nombre más cualquier otra palabra de su nombre completo, o el nombre completo; sin tildes ni mayúsculas.
+ */
+const userWords = (s) => norm(s).split(' ').filter(Boolean);
+function userMatches(input, full) {
+  const a = userWords(input), w = userWords(full);
+  return a.length >= 2 && w.length >= 2 && a[0] === w[0] && a.slice(1).every((x) => w.slice(1).includes(x));
+}
 
 /** Configuración de inscripción de una categoría (la define el organizador en Ajustes). */
 function inscCfg(cat) {
@@ -282,16 +291,17 @@ module.exports = async function handler(req, res) {
     const b = readBody(req);
     const action = b.action;
 
-    /* ---- Capitán: ingresar con su código de acceso (el único dato que necesita) ----
+    /* ---- Capitán: ingresar en /capitan con su usuario (primer nombre y apellido del representante) y su código ----
        Si el código ya tiene su inscripción (la creó la organización o el capitán), entra directo.
        Si es una invitación antigua sin usar, devuelve para qué categoría es (formulario de inscripción). */
     if (action === 'checkInvite') {
+      const BAD = 'Usuario o código incorrectos. Revíselos o pídalos de nuevo a la organización.';
       const inv = await getInv(b.invite);
-      if (!inv) { await sleep(800); return fail(res, 404, 'Código de acceso no válido. Revíselo o pídalo de nuevo a la organización.'); }
+      if (!inv) { await sleep(800); return fail(res, 401, BAD); }
       if (inv.usedBy) {
         const raw = await redis(['HGET', K_INSC, inv.usedBy]);
         const reg = raw ? JSON.parse(raw) : null;
-        if (!reg || reg.invite !== inv.code) { await sleep(800); return fail(res, 404, 'Este código ya no es válido. Pida uno nuevo a la organización.'); }
+        if (!reg || reg.invite !== inv.code || !userMatches(b.user, reg.user || reg.rep.name)) { await sleep(800); return fail(res, 401, BAD); }
         return res.status(200).json({ reg: publicReg(reg), token: await signData({ k: 'cap', id: reg.id, v: reg.pv }, 120) });
       }
       const data = await loadData();
@@ -323,7 +333,7 @@ module.exports = async function handler(req, res) {
         const reg = {
           id: newCode(new Set(regs.map((r) => r.id))), tor: b.tor, cat: b.cat, name, rep: Object.assign(rep, { doc: normDoc(rep.doc) || '' }), rep2: { name: '', phone: '', doc: '' },
           crest: cleanCrest(b.crest), colors: '', players: [], bajas: [], status: 'borrador',
-          createdAt: Date.now(), updatedAt: Date.now(), pv: 1, log: [], invite: inv.code,
+          createdAt: Date.now(), updatedAt: Date.now(), pv: 1, log: [], invite: inv.code, user: rep.name,
         };
         if (teamNameTaken(name, data, regs, reg)) return fail(res, 409, `Ya existe un equipo llamado "${name}" en ${cat.name}`);
         addLog(reg, 'capitán', 'creada', `Inscripción creada por ${rep.name} (invitación ${inv.label})`);
@@ -383,7 +393,11 @@ module.exports = async function handler(req, res) {
         const sent = !!reg.sentAt;
         const send = !!b.send || sent;
         const fullEdit = reg.status === 'observada' || win.regOpen;
-        if (!fullEdit && !(sent && win.chOpen)) return fail(res, 403, sent ? chClosedMsg(win) : 'El plazo de inscripción ya cerró');
+        if (!fullEdit && !(sent && win.chOpen)) {
+          // Antes de la apertura (reglamento: 25 de noviembre) se dice cuándo abre, no que ya cerró
+          if (win.notYet) return fail(res, 403, `La inscripción abre el ${new Date(cfg.from).toLocaleString('es-SV', { timeZone: 'America/El_Salvador', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}`);
+          return fail(res, 403, sent ? chClosedMsg(win) : 'El plazo de inscripción ya cerró');
+        }
 
         const next = {
           name: fullEdit ? clean(b.name, 40) : reg.name,
@@ -518,7 +532,7 @@ module.exports = async function handler(req, res) {
         const reg = {
           id: newCode(new Set(regs.map((r) => r.id))), tor: b.tor, cat: b.cat, name, rep: { ...rep, doc: '' }, rep2: { name: '', phone: '', doc: '' },
           crest: null, colors: '', players: [], bajas: [], status: 'borrador',
-          createdAt: Date.now(), updatedAt: Date.now(), pv: 1, log: [], invite: code,
+          createdAt: Date.now(), updatedAt: Date.now(), pv: 1, log: [], invite: code, user: rep.name,
         };
         if (teamNameTaken(name, data, regs, reg)) return fail(res, 409, `Ya existe un equipo llamado "${name}" en ${cat.name}`);
         addLog(reg, me, 'creada', `Equipo invitado por la organización (representante: ${rep.name})`);

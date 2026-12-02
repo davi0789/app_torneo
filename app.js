@@ -169,11 +169,10 @@ const isMyMatch = (m) => !!(m && isRef() && m.ref === auth.user);
 const canEditMatch = (m) => !!m && (isAdmin() || (isMyMatch(m) && m.status !== 'done'));
 const signedIn = () => isAdmin() || isRef();
 // El acceso de organizadores solo se muestra entrando por /admin (o ?admin)
-// Entrada fija de capitanes (sin botón público): /capitan → ingreso con el código de acceso
+// Entrada fija de representantes (sin botón público): /capitan → usuario (primer nombre y apellido) + código
 const CAP_URL = /\/capitan\/?$/.test(location.pathname);
 const ADMIN_URL = /\/admin\/?$/.test(location.pathname) || /(^|[?&#])admin(\b|$)/.test(location.search + location.hash);
-// La pestaña Ingresar aparece en /admin y /capitan, con sesión de organizador o árbitro, o si el representante ya ingresó en este teléfono
-const showAccess = () => signedIn() || ADMIN_URL || CAP_URL || !!capAuth;
+const showAccess = () => signedIn() || ADMIN_URL;
 function setAuth(a) {
   auth = a;
   try { if (a) localStorage.setItem(AUTH_KEY, JSON.stringify(a)); else localStorage.removeItem(AUTH_KEY); } catch (e) { /* nada */ }
@@ -1458,7 +1457,7 @@ function matchCard(m) {
   const side = (id, src, cls) => id
     ? `<div class="${cls} ${done && w === id ? 'win' : ''}">${cls === 'a' ? miniCrest(id) : ''}<span>${esc(tname(id))}</span>${cls === 'h' ? miniCrest(id) : ''}</div>`
     : `<div class="${cls} tbd">${esc(srcLabel(src))}</div>`;
-  const status = done ? (m.wo ? '<span class="badge b-bad">W.O.</span>' : w ? '<span class="badge b-ok">Final</span>' : '<span class="badge b-ok">Empate</span>')
+  const status = done ? (m.wo ? '<span class="badge b-bad">W.O.</span>' : m.forfeit ? '<span class="badge b-bad">Default</span>' : w ? '<span class="badge b-ok">Final</span>' : '<span class="badge b-ok">Empate</span>')
     : m.status === 'live' ? `<span class="badge b-live"><i class="pulse"></i>EN VIVO <span data-cmin="${m.id}"></span></span>`
       : '<span class="badge b-pend">Pendiente</span>';
   const pens = done && pensShown(m) ? `<small>pen ${m.ph}-${m.pa}</small>` : '';
@@ -1556,30 +1555,9 @@ function installCard() {
   </div>`;
 }
 
-/** Quién ingresa en el panel: organizador/árbitro (usuario y contraseña) o representante de equipo (código de acceso). */
-let loginAs = CAP_URL ? 'rep' : 'org';
 function loginHTML() {
   const setup = sync.needSetup;
-  const seg = setup || sync.mode === 'local' ? '' : `<div class="seg2">
-      <button data-a="loginAs" data-v="org" class="${loginAs === 'org' ? 'on' : ''}">🧑‍💼 Organizador / Árbitro</button>
-      <button data-a="loginAs" data-v="rep" class="${loginAs === 'rep' ? 'on' : ''}">🛡️ Representante de equipo</button>
-    </div>`;
-  if (!setup && loginAs === 'rep' && sync.mode !== 'local') {
-    return `<h1>Ingresar</h1>${seg}
-  <div class="card">
-    ${capAuth ? `<div class="note" style="margin-top:0">Ya ingresó en este teléfono como <b>${esc(capAuth.name || 'su equipo')}</b>.</div>
-      <button class="btn block" data-a="capOpen">🔑 Abrir mi inscripción</button>
-      <p class="muted" style="font-size:14px">¿Es otro equipo? Escriba su código abajo.</p>` : `<p class="muted" style="font-size:14px;margin-top:0">Escriba el <b>código de acceso</b> que le dio la organización. Es lo único que necesita para inscribir y administrar a los jugadores de su equipo.</p>`}
-    <form id="repLoginForm" autocomplete="off">
-      <label class="fl">Código de acceso<input id="r-code" maxlength="12" autocapitalize="characters" spellcheck="false" placeholder="Ej: K7P2-QX9M" required></label>
-      <div style="height:12px"></div>
-      <button class="btn block${capAuth ? ' ghost' : ''}" type="submit">Entrar</button>
-    </form>
-    <p class="muted" style="font-size:13px;margin-bottom:0">¿Perdió su código? Pídalo a la organización.</p>
-  </div>
-  ${installCard()}`;
-  }
-  return `<h1>${setup ? 'Crear organizador' : 'Ingresar'}</h1>${seg}
+  return `<h1>${setup ? 'Crear organizador' : 'Ingreso de organizadores'}</h1>
   <div class="card">
     <p class="muted" style="font-size:14px;margin-top:0">${setup
     ? 'Aún no hay organizadores. Cree la cuenta principal; luego podrá agregar a los demás organizadores.'
@@ -2331,6 +2309,24 @@ function lineupHTML(m, edit) {
   }
   return h;
 }
+/** Motivos del reglamento 26/27 por los que un equipo pierde el partido (2-0 y 3 puntos para el rival). */
+const FORFEIT_REASONS = ['Conducta inapropiada', 'Agresión al árbitro', 'Jugadores bajo efectos del alcohol u otra sustancia', 'Dos expulsados en el partido', 'Uniforme incompleto', 'Menos de 3 jugadores'];
+/** Jugador al que el equipo designa para anotar los goles del 2-0. Devuelve el id, '' (sin designar) o null (canceló). */
+async function pickDesignee(win, g) {
+  const tm = teamById(win);
+  const opts = (tm ? tm.players : []).map((p, i) => ({ key: String(i + 1), label: `${p.num ? p.num + ' · ' : ''}${p.name}${p.cap ? ' (C)' : ''}`, value: p.id, style: 'ghost' }));
+  opts.push({ key: 'S', label: 'Sin designar (no cuentan para goleadores)', value: '-', style: 'ghost' });
+  const v = await askChoice(`${tname(win)} gana ${g}-0. Según el reglamento, los goles se anotan al jugador o jugadora que el equipo designe.`, opts, { title: '⚽ ¿A quién se anotan los goles?' });
+  return v == null ? null : v === '-' ? '' : v;
+}
+/** Goles del 2-0 (marcados como de default) para el jugador designado. */
+function forfeitGoals(win, pid, g) {
+  if (!pid) return [];
+  const p = playerById(win, pid);
+  return Array.from({ length: g }, () => ({ id: uid(), team: win, player: p ? p.name : '', pid, own: false, min: 0, forfeit: true }));
+}
+/** Expulsados (rojas) de un equipo en el partido. */
+const expelledIn = (m, tid) => new Set((m.cards || []).filter((c) => c.team === tid && c.type === 'R').map(evKey)).size;
 /** Opciones de cantidad de partidos para el comité. */
 const sancChoices = () => [1, 2, 3, 4, 5, 6, 8, 10].map((n, i) => ({ key: String(i + 1), label: sancText(n), value: n, style: 'ghost' })).concat({ key: 'T', label: 'Todo el torneo', value: 'all', style: 'danger' });
 function matchHTML(m) {
@@ -2371,8 +2367,18 @@ function matchHTML(m) {
   if (goalsList.length || missList.length) {
     const items = [...goalsList.map((g) => ({ g, min: g.min })), ...missList.map((x) => ({ x, min: x.min }))].sort((a, b) => a.min - b.min);
     h += `<ul class="goals">${items.map(({ g, x }) => (g
-      ? `<li class="${g.team === m.home ? 'gh' : 'ga'}">⚽ <b>${esc(g.own ? 'Autogol' : g.player ? evName(g) : 'Gol')}</b> <small>${g.min}'${g.pen ? ' · penal' : ''}${g.own ? ' · de ' + esc(g.from || 'rival') : ''}</small></li>`
+      ? `<li class="${g.team === m.home ? 'gh' : 'ga'}">⚽ <b>${esc(g.own ? 'Autogol' : g.player ? evName(g) : 'Gol')}</b> <small>${g.forfeit ? 'por default' : g.min + "'"}${g.pen ? ' · penal' : ''}${g.own ? ' · de ' + esc(g.from || 'rival') : ''}</small></li>`
       : `<li class="${x.team === m.home ? 'gh' : 'ga'}">❌ <b>${esc(x.player ? evName(x) : tname(x.team))}</b> <small>${x.min}' · penal fallado</small>${edit ? ` <button data-a="penMissDel" data-id="${x.id}" aria-label="Quitar">✕</button>` : ''}</li>`)).join('')}</ul>`;
+  }
+  if (m.forfeit) {
+    const fw = m.forfeit.team === m.home ? m.away : m.home;
+    h += `<div class="note warn" style="margin:8px 0">⚖️ <b>${esc(tname(m.forfeit.team))} perdió por default</b> · gana ${esc(tname(fw))} ${m.hs}-${m.as}<br><small>Motivo: ${esc(m.forfeit.reason)}${m.forfeit.note ? ' · ' + esc(m.forfeit.note) : ''} · ${esc(m.forfeit.by || '')} · ${esc(fmtWhen(m.forfeit.at))}</small></div>`;
+  }
+  // Reglamento: dos expulsados en un partido = se pierde por default
+  if (!m.forfeit && !m.wo && m.status !== 'pend' && canEditMatch(m)) {
+    for (const tid of [m.home, m.away]) {
+      if (expelledIn(m, tid) >= 2) h += `<div class="note warn" style="margin:8px 0">⚠️ <b>${esc(tname(tid))} tiene ${expelledIn(m, tid)} expulsados.</b> Según el reglamento, con dos expulsados se pierde el partido por default.${isAdmin() ? `<div style="margin-top:8px"><button class="btn danger sm" data-a="forfeit" data-team="${tid}" data-r="Dos expulsados en el partido">⚖️ Aplicar default a ${esc(tname(tid))}</button></div>` : '<br><small>Avise a un organizador para aplicarlo.</small>'}</div>`;
+    }
   }
   if (m.wo) {
     h += `<div class="note warn" style="margin:8px 0">🚫 <b>${m.wo === 'both' ? 'Ninguno de los dos equipos se presentó' : `${esc(tname(m.wo))} no se presentó`}</b>${m.wo === 'both' ? ' · ambos pierden' : ` · gana ${esc(tname(m.wo === m.home ? m.away : m.home))} ${m.hs}-${m.as}`}<br><small>Declarado por ${esc(m.woBy || '')} · ${esc(fmtWhen(m.woAt))}${m.woNote ? ' · ' + esc(m.woNote) : ''}</small></div>`;
@@ -2484,6 +2490,8 @@ function matchHTML(m) {
   h += `</div><div class="mf">`;
   if (ready && done && adm) h += `<button class="btn ghost block" data-a="reopen">✏️ Corregir resultado</button>`;
   else if (ready && !done && ctl) h += `<button class="btn block" data-a="finish">✅ Finalizar partido</button>`;
+  // Reglamento: perder por default (conducta, agresión al árbitro, alcohol, dos expulsados…): solo organizadores
+  if (ready && adm && !m.wo && !m.forfeit && m.status !== 'pend') h += `<button class="btn danger block sm" data-a="forfeit">⚖️ Perder por default</button>`;
   if (done && isMyMatch(m)) h += `<p class="muted" style="text-align:center;font-size:13px;margin:6px 0 0">Partido finalizado. Si hay que corregir algo, avise a un organizador.</p>`;
   if (adm && T().config.format === 'manual' && m.phase !== 'ko' && m.status === 'pend' && !T().manualClosed) {
     h += `<button class="btn danger block sm" data-a="manualDelete" data-id="${m.id}">Eliminar este partido</button>`;
@@ -2538,7 +2546,8 @@ function reopenMatch() {
     return toast('Primero use "Deshacer fase final" en Partidos para corregir esta fase');
   }
   const go = () => {
-    if (m.wo) { Object.assign(m, { wo: null, woAt: null, woBy: null, woNote: '', hs: 0, as: 0, status: 'pend' }); } // anular el W.O.
+    if (m.wo) { Object.assign(m, { wo: null, woAt: null, woBy: null, woNote: '', hs: 0, as: 0, goals: [], status: 'pend' }); } // anular el W.O.
+    else if (m.forfeit) { const p = m.forfeit.prev || {}; Object.assign(m, { hs: p.hs || 0, as: p.as || 0, goals: p.goals || [], shoot: p.shoot || [], forfeit: null, status: 'live' }); } // anular el default
     else m.status = 'live';
     m.ph = null; m.pa = null; m.shoot = []; syncKO(); save(); render();
   };
@@ -3018,10 +3027,11 @@ function capStartHTML() {
   let nueva;
   if (!inv || inv.used) {
     nueva = `<div class="card" style="margin-top:12px">
-      <h3 style="margin-top:0">Ingresar a mi inscripción</h3>
-      <p class="muted" style="font-size:14px">Escriba el <b>código de acceso</b> que le dio la organización. Es lo único que necesita, desde cualquier teléfono.</p>
+      <h3 style="margin-top:0">Ingreso de representantes</h3>
+      <p class="muted" style="font-size:14px">Escriba su <b>usuario</b> (su primer nombre y apellido) y el <b>código</b> que le dio la organización.</p>
       <form id="capInvForm" autocomplete="off">
-        <label class="fl">Código de acceso<input id="ci-code" maxlength="12" autocapitalize="characters" spellcheck="false" placeholder="Ej: K7P2-QX9M" value="${esc(modal.invCode || '')}" required></label>
+        <label class="fl">Usuario <small>(primer nombre y apellido)</small><input id="ci-user" maxlength="60" autocapitalize="words" spellcheck="false" placeholder="Ej: Juan López" value="${esc(modal.invUser || '')}" required></label>
+        <label class="fl">Código<input id="ci-code" maxlength="12" autocapitalize="characters" spellcheck="false" placeholder="Ej: K7P2-QX9M" value="${esc(modal.invCode || '')}" required></label>
         <div style="height:10px"></div><button class="btn block" type="submit">Entrar</button>
       </form>
       <p class="muted" style="font-size:13px;margin-bottom:0">¿Perdió su código? Pídalo a la organización.</p>
@@ -3046,13 +3056,16 @@ function capStartHTML() {
     <button class="btn ghost block sm" data-a="openRules">📜 Ver reglamento</button>
   </div>`;
 }
-/** Revisa un código de acceso: si ya tiene su inscripción entra directo; si es una invitación sin usar, muestra el formulario. */
-async function checkInvite(code) {
+/** Ingreso en /capitan: usuario + código. Si ya tiene su inscripción entra; si es una invitación sin usar, muestra el formulario. */
+async function checkInvite(code, user) {
   const c = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (c.length !== 8) return toast('El código de acceso tiene 8 letras y números');
+  const u = String(user || '').trim();
+  if (u.split(/\s+/).length < 2) return toast('Escriba su usuario: primer nombre y apellido');
+  if (c.length !== 8) return toast('El código tiene 8 letras y números');
+  if (modal && modal.type === 'cap') modal.invUser = u;
   try {
-    const { status, j } = await inscCall({ action: 'checkInvite', invite: c });
-    if (status !== 200) return toast(j.error || 'Código de acceso no válido');
+    const { status, j } = await inscCall({ action: 'checkInvite', invite: c, user: u });
+    if (status !== 200) return toast(j.error || 'Usuario o código incorrectos');
     if (j.token && j.reg) {
       setCap({ id: j.reg.id, token: j.token, name: j.reg.name }, j.reg);
       modal = { type: 'cap' }; renderModal(); render(); toast(`👋 ${j.reg.name}`);
@@ -3065,26 +3078,37 @@ async function checkInvite(code) {
 /* ---- Invitaciones (organizador) ---- */
 let inscInvites = [];
 const invPretty = (c) => String(c).slice(0, 4) + '-' + String(c).slice(4);
-const invLink = (c) => `${location.origin}/?i=${invPretty(c)}`;
+// El enlace solo deja escrito el código: el representante igual escribe su usuario
+const invLink = (c) => `${location.origin}/capitan?i=${invPretty(c)}`;
+/** Usuario para mostrar: primer nombre y apellido ("Juan Carlos López Martínez" → "Juan López"). */
+function repUser(full) {
+  const w = String(full || '').trim().split(/\s+/).filter(Boolean);
+  return w.length < 2 ? w.join(' ') : `${w[0]} ${w.length >= 4 ? w[2] : w[1]}`;
+}
+/** Nombre completo del representante con el que se ingresa (de la inscripción si ya existe). */
+function invUser(inv) {
+  const r = inv.usedBy && (inscList || []).find((x) => x.id === inv.usedBy);
+  return repUser(r ? r.user || r.rep.name : inv.label);
+}
 function invText(inv) {
   const tor = S.torneos[inv.tor], c = tor && tor.cats[inv.cat], cfg = inscOf(c);
   const when = `${cfg.from && cfg.from > Date.now() ? `La inscripción abre el ${fmtWhen(cfg.from)}.\n` : ''}${cfg.until ? `Inscripción abierta hasta el ${fmtWhen(cfg.until)}.\n` : ''}`;
-  if (!inv.usedBy) return `Hola ${inv.label} 👋\nEsta es su invitación para inscribir su equipo en *${tor ? tor.name : 'el torneo'}* · ${c ? c.name : ''}.\n\n👉 ${invLink(inv.code)}\n\nCódigo de acceso: *${invPretty(inv.code)}*\n${when}Con este mismo código vuelve a entrar desde cualquier teléfono. No lo comparta.`;
-  return `Hola ${inv.label} 👋\nSu equipo *${inv.team || ''}* fue registrado en *${tor ? tor.name : 'el torneo'}* · ${c ? c.name : ''}.\n\nPara agregar a sus jugadores entre aquí:\n👉 ${invLink(inv.code)}\n\nO escriba en ${location.origin}/capitan su código de acceso: *${invPretty(inv.code)}*\n${when}Es lo único que necesita, desde cualquier teléfono. No lo comparta.`;
+  if (!inv.usedBy) return `Hola ${inv.label} 👋\nEsta es su invitación para inscribir su equipo en *${tor ? tor.name : 'el torneo'}* · ${c ? c.name : ''}.\n\n👉 ${invLink(inv.code)}\n\nCódigo: *${invPretty(inv.code)}*\n${when}Con este mismo código vuelve a entrar desde cualquier teléfono. No lo comparta.`;
+  return `Hola ${inv.label} 👋\nSu equipo *${inv.team || ''}* fue registrado en *${tor ? tor.name : 'el torneo'}* · ${c ? c.name : ''}.\n\nPara agregar a sus jugadores entre aquí:\n👉 ${invLink(inv.code)}\n\nUsuario: *${invUser(inv)}*\nCódigo: *${invPretty(inv.code)}*\n${when}Con esos dos datos entra desde cualquier teléfono. No los comparta.`;
 }
 function invShare(inv, how) {
   const text = invText(inv);
   if (how === 'wa') { window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank'); return; }
-  const fallback = () => askText(`Código de acceso: ${invPretty(inv.code)}\n\nCopie el enlace:`, { title: '📋 Código de acceso', value: invLink(inv.code), ok: 'Listo' });
+  const fallback = () => askText(`Usuario: ${invUser(inv)}\nCódigo: ${invPretty(inv.code)}\n\nCopie el enlace:`, { title: '📋 Datos de ingreso', value: invLink(inv.code), ok: 'Listo' });
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast('📋 Mensaje copiado. Péguelo en WhatsApp o SMS.'), fallback);
   else fallback();
 }
 function invitesHTML() {
   const list = inscInvites.filter((i) => i.tor === S.tor && i.cat === S.cat);
   return `<div class="cr-lbl" style="margin-top:14px">🔑 Códigos de acceso de capitanes${list.length ? ` <small>· ${list.length}</small>` : ''}</div>
-    <p class="muted" style="font-size:13px;margin:0 0 8px">Escriba el equipo y su representante: se genera un código de acceso. El capitán solo necesita ese código para entrar y agregar a sus jugadores.</p>
+    <p class="muted" style="font-size:13px;margin:0 0 8px">Escriba el equipo y su representante: se genera un código. El representante entra en <b>${esc(location.host)}/capitan</b> con su usuario (primer nombre y apellido) y ese código.</p>
     <button class="btn block sm" data-a="invNew">➕ Registrar equipo y generar código</button>
-    ${list.map((i) => `<div class="org"><span class="grow"><b>${esc(i.team || i.label)}</b>${i.team ? ` <small>· ${esc(i.label)}</small>` : ''}<br><small><span class="code">${invPretty(i.code)}</span> · ${i.usedBy ? '✅ equipo creado' : 'pendiente de inscribir'}</small></span>
+    ${list.map((i) => `<div class="org"><span class="grow"><b>${esc(i.team || i.label)}</b>${i.team ? ` <small>· ${esc(i.label)}</small>` : ''}<br><small>${i.usedBy ? `👤 ${esc(invUser(i))} · ` : ''}<span class="code">${invPretty(i.code)}</span> ·${i.usedBy ? '✅ equipo creado' : 'pendiente de inscribir'}</small></span>
       <span class="row" style="flex-wrap:nowrap;flex:none">
         <button class="btn ghost sm" data-a="invWa" data-c="${i.code}" aria-label="Enviar por WhatsApp">💬</button>
         <button class="btn ghost sm" data-a="invCopy" data-c="${i.code}" aria-label="Copiar">📋</button>
@@ -3157,7 +3181,7 @@ function capEditorHTML() {
   </div>
   <div class="mf">
     ${P.edit ? send : ''}
-    ${capReg && capReg.invite ? `<small class="muted" style="text-align:center">🔑 Su código de acceso: <b class="code">${invPretty(capReg.invite)}</b></small>` : ''}
+    ${capReg && capReg.invite ? `<small class="muted" style="text-align:center">🔑 Para volver a entrar en /capitan · Usuario: <b>${esc(repUser(capReg.user || capReg.rep.name))}</b> · Código: <b class="code">${invPretty(capReg.invite)}</b></small>` : ''}
     <div class="row"><button class="btn ghost sm" data-a="openRules">📜 Reglamento</button><button class="btn ghost sm" data-a="capLogout">Salir</button></div>
   </div>`;
 }
@@ -3334,7 +3358,7 @@ function inscAdminHTML(id) {
   const canApprove = r.sentAt && (r.status === 'enviada' || r.status === 'observada');
   return `${head(esc(r.name))}
   <div class="mb">
-    <div class="row" style="align-items:center;margin:12px 0 10px">${inscBadge(r)}<small>${r.invite ? `Código de acceso <b class="code">${invPretty(r.invite)}</b>` : `Código <b class="code">${esc(r.id)}</b>`} ·${esc(c ? c.name : '¿categoría eliminada?')}${r.sentAt ? ' · enviada ' + fmtWhen(r.sentAt) : ''}</small></div>
+    <div class="row" style="align-items:center;margin:12px 0 10px">${inscBadge(r)}<small>${r.invite ? `Usuario <b>${esc(repUser(r.user || r.rep.name))}</b> · Código <b class="code">${invPretty(r.invite)}</b>` : `Código <b class="code">${esc(r.id)}</b>`} · ${esc(c ? c.name : '¿categoría eliminada?')}${r.sentAt ? ' · enviada ' + fmtWhen(r.sentAt) : ''}</small></div>
     <div class="crest-edit" style="grid-template-columns:72px 1fr">
       <div class="crest-prev" style="width:72px;height:80px">${crestPreview(r.crest, r.name)}</div>
       <div style="font-size:14px">🎽 <b>Uniforme:</b> ${esc(r.colors || '—')}<br>
@@ -3611,7 +3635,6 @@ const actions = {
     orgs = j; render(); toast('Usuario quitado');
   },
   // Siempre traer el estado actual (la organización pudo aprobar u observar mientras tanto)
-  loginAs: (d) => { loginAs = d.v === 'rep' ? 'rep' : 'org'; render(); },
   capOpen: () => { modal = { type: 'cap' }; if (capAuth) capReg = null; renderModal(); if (capAuth) capLoad(); },
   capSave: (d) => capSave(!!d.send),
   capBaja: (d) => capBaja(d.n),
@@ -3652,7 +3675,7 @@ const actions = {
       replaceReg(j.reg);
       inscInvites = [j.invite].concat(inscInvites.filter((x) => !(j.removed || []).includes(x.code)));
       renderModal(); render();
-      const how = await askChoice(`Nuevo código de acceso de ${j.invite.team}:\n\n${invPretty(j.invite.code)}`,
+      const how = await askChoice(`Nuevo código de ${j.invite.team}:\n\nUsuario: ${invUser(j.invite)}\nCódigo: ${invPretty(j.invite.code)}`,
         [{ key: 'W', label: '💬 Enviar por WhatsApp', value: 'wa' }, { key: 'C', label: '📋 Copiar mensaje', value: 'copy', style: 'ghost' }], { title: '✅ Código generado', cancel: 'Después' });
       if (how) invShare(j.invite, how);
     } catch (e) { toast('Sin conexión'); }
@@ -3711,7 +3734,7 @@ const actions = {
       if (status === 401) return sessionExpired();
       if (status !== 200) return toast(j.error || 'No se pudo registrar el equipo');
       inscInvites.unshift(j.invite); if (j.reg) replaceReg(j.reg); render();
-      const how = await askChoice(`${j.invite.team} · ${j.invite.label}\n\nCódigo de acceso: ${invPretty(j.invite.code)}\n\nEnvíelo solo al capitán. Con ese código entra y agrega a sus jugadores.`,
+      const how = await askChoice(`${j.invite.team} · ${j.invite.label}\n\nUsuario: ${invUser(j.invite)}\nCódigo: ${invPretty(j.invite.code)}\n\nEnvíelos solo al representante. Entra en ${location.host}/capitan y agrega a sus jugadores.`,
         [{ key: 'W', label: '💬 Enviar por WhatsApp', value: 'wa' }, { key: 'C', label: '📋 Copiar mensaje', value: 'copy', style: 'ghost' }], { title: '✅ Equipo registrado', cancel: 'Después' });
       if (how) invShare(j.invite, how);
     } catch (e) { toast('Sin conexión'); }
@@ -3974,7 +3997,15 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     if (!who) return;
     const note = await askText('Observación (opcional, queda registrada):', { title: 'W.O.', placeholder: 'Ej: esperamos hasta las 8:15' });
     if (note == null || curMatch() !== m || m.status !== 'pend') return;
-    Object.assign(m, { wo: who, woAt: serverNow(), woBy: auth ? auth.user : 'local', woNote: note.trim().slice(0, 200), goals: [], ph: null, pa: null, runAt: null, status: 'done' });
+    // Reglamento: el 2-0 se anota al jugador o jugadora que designe el equipo
+    let goals = [];
+    if (who !== 'both') {
+      const win = who === m.home ? m.away : m.home;
+      const pick = await pickDesignee(win, R.woGoals);
+      if (pick === null || curMatch() !== m || m.status !== 'pend') return;
+      goals = forfeitGoals(win, pick, R.woGoals);
+    }
+    Object.assign(m, { wo: who, woAt: serverNow(), woBy: auth ? auth.user : 'local', woNote: note.trim().slice(0, 200), goals, ph: null, pa: null, runAt: null, status: 'done' });
     if (who === 'both') { m.hs = 0; m.as = 0; } else { m.hs = who === m.away ? R.woGoals : 0; m.as = who === m.home ? R.woGoals : 0; }
     syncKO(); save(); closeModal(); render();
     const streak = who === 'both' ? [m.home, m.away] : [who];
@@ -4102,6 +4133,29 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     t.config.match = Object.assign({}, rest);
     pend.forEach((m) => { m.duration = duration; });
     save(); render(); toast('Reglas del partido según el acuerdo del comité');
+  },
+  /* Perder por default (organizador): 2-0 y 3 puntos para el rival; los goles al jugador que designe el equipo */
+  forfeit: async (d) => {
+    const m = curMatch(); if (!m || !isAdmin() || !m.home || !m.away || m.wo || m.forfeit) return;
+    const R = matchRules();
+    const loser = d.team || await askChoice('¿Qué equipo pierde el partido por default?', [m.home, m.away].map((tid, i) => ({ key: String(i + 1), label: tname(tid), value: tid, style: 'danger' })), { title: '⚖️ Perder por default' });
+    if (!loser) return;
+    let reason = d.r || await askChoice(`${tname(loser)} pierde el partido. Motivo (reglamento 26/27):`, FORFEIT_REASONS.map((r, i) => ({ key: String(i + 1), label: r, value: r, style: 'ghost' })).concat({ key: 'O', label: 'Otro motivo', value: 'otro', style: 'ghost' }), { title: '⚖️ Motivo' });
+    if (!reason) return;
+    const note = await askText(reason === 'otro' ? 'Escriba el motivo (queda registrado y es público):' : 'Detalle (opcional, queda registrado):', { title: reason === 'otro' ? 'Motivo' : reason, placeholder: 'Ej: informe del árbitro' });
+    if (note == null) return;
+    if (reason === 'otro') { if (note.trim().length < 5) return toast('Escriba el motivo (al menos 5 letras)'); reason = note.trim(); }
+    const win = loser === m.home ? m.away : m.home;
+    const pick = await pickDesignee(win, R.woGoals);
+    if (pick === null) return;
+    if (!(await ask(`${tname(loser)} pierde por default: ${reason}.\n\n${tname(win)} gana ${R.woGoals}-0 y se lleva los 3 puntos. Las tarjetas y sanciones del partido se mantienen.`, { title: '⚖️ Confirmar', ok: 'Aplicar', danger: true }))) return;
+    const cur = curMatch(); if (cur !== m) return;
+    if (m.runAt) { m.elapsed += Date.now() - m.runAt; m.runAt = null; }
+    m.forfeit = { team: loser, reason: reason.slice(0, 120), note: reason === note.trim() ? '' : note.trim().slice(0, 200), by: auth ? auth.user : 'local', at: serverNow(),
+      prev: { hs: m.hs, as: m.as, goals: m.goals || [], ph: m.ph, pa: m.pa, status: m.status, shoot: m.shoot || [] } };
+    Object.assign(m, { hs: win === m.home ? R.woGoals : 0, as: win === m.away ? R.woGoals : 0, goals: forfeitGoals(win, pick, R.woGoals), ph: null, pa: null, shoot: [], status: 'done' });
+    syncKO(); save(); closeModal(); render();
+    toast(`⚖️ ${tname(loser)} pierde por default · ${tname(win)} gana ${R.woGoals}-0`);
   },
   formatComite: (d) => {
     if (!isAdmin() || T().stage !== 'inscripcion') return;
@@ -4301,7 +4355,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
 };
 
 const PUBLIC_ACTIONS = new Set(['cat', 'tab', 'close', 'view', 'viewTeam', 'viewTeamCat', 'openMatch', 'syncInfo', 'syncNow', 'install', 'openTorneos', 'switchTorneo', 'theme', 'share', 'scrollRow', 'openCompare',
-  'loginAs', 'capOpen', 'capSave', 'capBaja', 'capLogout', 'openRules', 'crestRandom', 'crestNone', 'crestPreset', 'crestSet']);
+  'capOpen', 'capSave', 'capBaja', 'capLogout', 'openRules', 'crestRandom', 'crestNone', 'crestPreset', 'crestSet']);
 /** Acciones del árbitro (cada una revisa además que sea SU partido: editMatch). */
 const REF_ACTIONS = new Set(['openMyMatch', 'addOnField', 'changePass', 'logout', 'goal', 'goalPick', 'goalCancel', 'goalMode', 'scorer', 'penMissDel', 'present', 'presentAll',
   'start', 'pause', 'addTime', 'endHalf', 'secondHalf', 'extraStart', 'extraNext', 'extraEnd', 'wo', 'kick', 'kickUndo', 'card', 'delCard', 'finish']);
@@ -4316,32 +4370,11 @@ document.addEventListener('submit', async (e) => {
       if (status !== 200) { if (status === 409 && modal.inv && /invitación/.test(j.error || '')) { modal.inv.used = true; renderModal(); } return toast(j.error || 'No se pudo crear la inscripción'); }
       setCap({ id: j.reg.id, token: j.token, name: j.reg.name }, j.reg);
       modal = { type: 'cap' }; renderModal(); render();
-      ask(`Su código de acceso es ${invPretty(j.reg.invite)}\n\nAnótelo: es lo único que necesita para volver a entrar desde cualquier teléfono (${location.origin}/capitan).\n\nAhora agregue a sus jugadores y envíe la inscripción.`, { title: '✅ Inscripción creada', ok: 'Entendido' });
+      ask(`Para volver a entrar desde cualquier teléfono (${location.origin}/capitan):\n\nUsuario: ${repUser(j.reg.user || j.reg.rep.name)}\nCódigo: ${invPretty(j.reg.invite)}\n\nAnótelos.\n\nAhora agregue a sus jugadores y envíe la inscripción.`, { title: '✅ Inscripción creada', ok: 'Entendido' });
     } catch (err) { toast('Sin conexión. Intente de nuevo.'); }
     return;
   }
-  if (e.target.id === 'capInvForm') { e.preventDefault(); return checkInvite($('#ci-code').value); }
-  // Representante desde el panel Ingresar: el mismo código de acceso abre su inscripción
-  if (e.target.id === 'repLoginForm') {
-    e.preventDefault();
-    const c = String($('#r-code').value).toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (c.length !== 8) return toast('El código de acceso tiene 8 letras y números');
-    try {
-      const { status, j } = await inscCall({ action: 'checkInvite', invite: c });
-      if (status !== 200) return toast(j.error || 'Código de acceso no válido');
-      S.tab = 'equipos';
-      if (j.token && j.reg) {
-        setCap({ id: j.reg.id, token: j.token, name: j.reg.name }, j.reg);
-        modal = { type: 'cap' }; toast(`👋 ${j.reg.name}`);
-      } else {
-        // Invitación antigua sin usar: formulario para crear la inscripción
-        if (capAuth) setCap(null);
-        modal = { type: 'cap', inv: j, invCode: c };
-      }
-      render(); renderModal();
-    } catch (err) { toast('Sin conexión. Intente de nuevo.'); }
-    return;
-  }
+  if (e.target.id === 'capInvForm') { e.preventDefault(); return checkInvite($('#ci-code').value, $('#ci-user').value); }
   if (e.target.id === 'capLoginForm') {
     e.preventDefault();
     try {
@@ -4549,19 +4582,13 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 if (ADMIN_URL && !auth) S.tab = 'ajustes';
 render();
 startSync();
-// Enlace de invitación para capitanes: /?i=XXXX-XXXX
+// Ingreso de representantes: /capitan (usuario + código). El enlace /capitan?i=XXXX-XXXX solo deja escrito el código.
 (() => {
   const code = new URLSearchParams(location.search).get('i');
-  // /capitan: con sesión guardada abre su inscripción; si no, el panel Ingresar en "Representante de equipo"
-  if (!code && CAP_URL) {
-    if (capAuth) { S.tab = 'equipos'; render(); actions.capOpen(); } else if (!signedIn()) { S.tab = 'ajustes'; render(); }
-    return;
-  }
-  if (!code) return;
-  try { history.replaceState(null, '', location.pathname); } catch (e) { /* nada */ }
+  if (!code && !CAP_URL) return;
+  if (code) { try { history.replaceState(null, '', location.pathname); } catch (e) { /* nada */ } }
   S.tab = 'equipos'; render();
-  modal = { type: 'cap', invCode: code };
-  if (capAuth) setCap(null);
+  if (capAuth) return actions.capOpen(); // con sesión guardada en este teléfono abre su inscripción
+  modal = { type: 'cap', invCode: code || '' };
   renderModal();
-  checkInvite(code);
 })();
