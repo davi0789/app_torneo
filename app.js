@@ -3027,15 +3027,15 @@ async function refreshRole() {
 /* ---- Público (sin sesión): el menor número de consultas a Vercel (plan gratuito: ~1 millón al mes) ----
    Los datos quedan guardados en el teléfono. Se actualizan al abrir la app, al volver a ella, al cambiar de sección
    o con el botón ↻: al instante (solo se ignora un segundo toque dentro de 10 s), o con el mínimo que elija el organizador.
-   Con un partido en vivo (o a punto de empezar) y la app en pantalla, además se actualiza sola cada minuto (configurable
-   en Ajustes → Torneo: 15 s, 30 s, 2 o 5 min, o apagada). Organizadores y árbitros: cada 15 s con partido y cada 30 s sin partido; sus cambios se envían al momento. */
+   Con un partido en vivo (o a punto de empezar) y la app en pantalla, puede actualizarse sola si el organizador lo activa (
+   Ajustes → Torneo: 15 s, 30 s, 1, 2 o 5 min; viene apagada). Organizadores y árbitros: cada 15 s con partido y cada 30 s sin partido; sus cambios se envían al momento. */
 // Mínimo entre consultas del público (Ajustes → Torneo): al instante (0 → 10 s), 1, 2, 3 o 5 minutos. Se cambia sin publicar otra versión.
 const PUB_MINS = [0, 1, 2, 3, 5];
 const pubMin = () => { const v = Number(TOR().config && TOR().config.pubMin); return [1, 2, 3, 5].includes(v) ? v * 60000 : 10000; };
 const hasSession = () => !!(auth && auth.token);
-// Actualización automática del público durante los partidos, en segundos (60 si no se eligió; 0 = apagada)
+// Actualización automática del público durante los partidos, en segundos (apagada si no se eligió: el público actualiza al recargar o cambiar de sección)
 const PUB_EVERY = [15, 30, 60, 120, 300];
-const pubEveryOf = (c) => (c && c.pubRefresh != null ? (PUB_EVERY.includes(Number(c.pubRefresh)) ? Number(c.pubRefresh) : 0) : 60);
+const pubEveryOf = (c) => (c && c.pubRefresh != null ? (PUB_EVERY.includes(Number(c.pubRefresh)) ? Number(c.pubRefresh) : 0) : 0);
 const pubEvery = () => pubEveryOf(TOR().config);
 /** ¿Hay un partido en juego, o uno programado que empieza en 10 minutos o empezó hace menos de una hora? */
 function liveSoon() {
