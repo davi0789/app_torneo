@@ -1818,6 +1818,12 @@ function viewAjustes() {
     <p class="muted" style="font-size:14px" id="sync-status">${esc(syncText())}</p>
     ${online ? '<button class="btn ghost block sm" data-a="syncNow">🔄 Sincronizar ahora</button>' : ''}
   </div>
+  ${online ? `<div class="card">
+    <h2>📲 Versión de la app</h2>
+    <p class="muted" style="font-size:14px">Los teléfonos no preguntan solos si hay una versión nueva (así no gastan visitas a Vercel). Después de publicar cambios en la app, toque este botón: cada teléfono descargará la versión nueva una sola vez, la próxima vez que actualice los datos.</p>
+    <button class="btn ghost block sm" data-a="bumpApp">📲 Actualizar la app en todos los teléfonos</button>
+    <small>Versión actual: ${appVer()}</small>
+  </div>` : ''}
   ${installCard()}
   <div class="card">
     <h2>Respaldo de datos</h2>
@@ -2817,6 +2823,22 @@ function requestRender() {
   else render();
 }
 
+/* ---- Versión de la app ----
+   Los teléfonos NO preguntan solos si hay una versión nueva (ahorra visitas a Vercel). Después de publicar cambios,
+   el organizador toca "Actualizar la app en todos los teléfonos" (Ajustes): sube appVer en los datos del torneo y cada
+   teléfono, al recibir esos datos, registra sw.js?v=<appVer>, que descarga la versión nueva una sola vez. */
+const appVer = () => Math.max(0, ...Object.values(S.torneos).map((t) => Number(t.config && t.config.appVer) || 0));
+let swReady = false, swVer = null;
+function ensureSW() {
+  if (!swReady || !('serviceWorker' in navigator) || location.protocol === 'file:') return;
+  if (!sync.known && sync.mode !== 'local') return; // teléfono nuevo: espera los datos para no descargar la app dos veces
+  const v = appVer();
+  if (swVer === v) return;
+  swVer = v;
+  // Con la misma dirección no descarga nada; con otra versión instala la nueva
+  navigator.serviceWorker.register('sw.js?v=' + v, { updateViaCache: 'all' }).catch(() => { swVer = null; });
+}
+
 function adopt(j) {
   if (!sync.known && totalTeams(S) > 0 && !same(payload(), j.data)) {
     try { localStorage.setItem('torneo-respaldo-local', JSON.stringify(S)); } catch (e) { /* nada */ }
@@ -2827,6 +2849,7 @@ function adopt(j) {
   Object.assign(sync, { rev: j.rev, base: clone(payload()), dirty: false, known: true });
   saveLocal(); saveSync();
   requestRender();
+  ensureSW();
 }
 
 function setMode(m, touch = true) {
@@ -4484,6 +4507,14 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     } catch (e) { /* cancelado */ }
   },
   syncNow: () => { if (sync.dirty) push(); else pull(true); },
+  bumpApp: async () => {
+    if (!isAdmin()) return;
+    const ok = await ask('Úselo solo después de publicar cambios en la app. Cada teléfono descargará la versión nueva una sola vez (unas 12 visitas a Vercel por teléfono) la próxima vez que actualice los datos.', { title: '¿Actualizar la app en todos los teléfonos?', ok: 'Sí, actualizar' });
+    if (!ok) return;
+    TC().appVer = appVer() + 1;
+    save(); render(); ensureSW();
+    toast('✅ Listo: los teléfonos descargarán la versión nueva al actualizar los datos');
+  },
   install: async () => {
     if (!installEvt) return;
     installEvt.prompt();
@@ -4718,11 +4749,8 @@ window.addEventListener('beforeinstallprompt', (e) => {
 });
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  // updateViaCache 'all': sw.js se revisa con la copia del navegador (1 hora, ver vercel.json), no en cada apertura
   const hadSW = !!navigator.serviceWorker.controller;
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'all' }).then((reg) => {
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
-  }).catch(() => {}));
+  window.addEventListener('load', () => { swReady = true; ensureSW(); });
   // Llegó una versión nueva de la app: el público la carga enseguida (sale de la copia del teléfono, no gasta visitas);
   // con sesión o con un formulario abierto se espera a la próxima vez que abra la app
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !hasSession() && !modal && !isBusy()) location.reload(); });
