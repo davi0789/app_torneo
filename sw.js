@@ -1,5 +1,5 @@
 ﻿// Service worker: permite usar la app sin internet.
-const CACHE = 'torneo-v31';
+const CACHE = 'torneo-v32';
 const ASSETS = [
   './', 'index.html', 'styles.css', 'crest.js', 'rules.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',

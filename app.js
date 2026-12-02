@@ -90,6 +90,43 @@ const CHAMP_CATS = [['F', 'Futbolito Femenino', 1, /femen/], ['J', 'Futbolito Ju
 /** Configuración general del torneo (aplica a todos los equipos). */
 /** starters = titulares en cancha (solo para ordenar la lista). El mínimo y máximo de jugadores es de cada categoría (inscOf). */
 const defaultTorConfig = () => ({ starters: 5 });
+/** Nombre del torneo que se crea al reiniciar. */
+const NEW_TOR_NAME = 'Torneo Navideño Perquín Nuevas Ideas';
+/**
+ * Torneo nuevo ya configurado según el reglamento 26/27: categorías Femenino, Juvenil y Libre; de 5 a 8 jugadores
+ * del municipio; inscripción desde el 25 de noviembre de 2026; altas y bajas durante la primera vuelta; 2 tiempos de
+ * 30 y descanso de 5; sanciones del reglamento; formato de cada categoría; y el reglamento como texto del sistema.
+ */
+function newTorneoReglamento(name = NEW_TOR_NAME) {
+  const tor = newTorneo(name);
+  tor.config = { starters: 5 };
+  tor.rules = RULES_TEMPLATE;
+  const from = Date.parse('2026-11-25T00:00:00-06:00');
+  const { duration, ...match } = MATCH_AGREE;
+  for (const c of Object.values(tor.cats)) {
+    c.config.duration = duration;
+    c.config.match = Object.assign({}, match);
+    c.config.sanc = Object.assign({}, SANC_DEF);
+    c.config.insc = Object.assign({}, INSC_DEF, { open: true, from, local: true, changesLeg1: true });
+    Object.assign(c.config, REG_FORMATS[regFormatKey(c.name)].cfg);
+  }
+  return tor;
+}
+/** Descarga en este teléfono una copia completa: torneos, inscripciones, bajas, invitaciones y usuarios. */
+async function downloadFullBackup() {
+  let insc = null, users = null;
+  try { const r = await admInsc({ action: 'list' }); if (r.status === 200) insc = r.j; } catch (e) { /* sin conexión */ }
+  try { const r = await authCall({ action: 'list' }); if (r.status === 200) users = r.j; } catch (e) { /* sin conexión */ }
+  const data = { tipo: 'respaldo completo', fecha: new Date().toISOString(), por: auth ? auth.user : '', rev: sync.rev, torneos: S.torneos,
+    inscripciones: insc ? insc.regs : null, bajas: insc ? insc.bans : null, invitaciones: insc ? insc.invites : null, usuarios: users };
+  const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `respaldo-completo-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  return !!(insc && users);
+}
 function newTorneo(name, catsFrom) {
   const cats = {};
   if (catsFrom) Object.entries(catsFrom).forEach(([k, t]) => { cats[k] = newTournament(t.name, t.color); cats[k].config = Object.assign(clone(t.config), {}); });
@@ -1756,7 +1793,7 @@ function viewAjustes() {
   </div>
   ${online ? `<div class="card" style="border-color:var(--bad)">
     <h2>⚠️ Reiniciar todo</h2>
-    <p class="muted" style="font-size:14px">Borra TODOS los torneos, equipos, partidos, resultados y el historial de versiones, y deja un torneo vacío. Solo queda su usuario (${esc(auth.user)}); los demás usuarios se eliminan. Pide su contraseña.</p>
+    <p class="muted" style="font-size:14px">Primero descarga una copia de seguridad completa en este teléfono. Luego borra TODOS los torneos, equipos, partidos, resultados, inscripciones, invitaciones y el historial, y crea el torneo nuevo con las categorías Femenino, Juvenil y Libre configuradas según el reglamento 26/27. Solo queda su usuario (${esc(auth.user)}); los demás usuarios se eliminan. Pide su contraseña.</p>
     <button class="btn danger block" data-a="resetAll">Reiniciar base de datos</button>
   </div>` : ''}
   <p class="muted" style="text-align:center;font-size:12px">Torneo Fútbol · funciona sin internet</p>`;
@@ -4245,11 +4282,16 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
   },
   manualReopen: () => { T().manualClosed = false; save(); render(); toast('Fase reabierta: puede agregar más partidos'); },
   resetAll: async () => {
-    const ok = await askWord('Se borrarán TODOS los torneos, categorías, equipos, partidos, resultados y el historial de versiones. Solo quedará su usuario. Esta acción no se puede deshacer.', { title: '⚠️ Reiniciar base de datos', word: 'REINICIAR', ok: 'Continuar' });
+    const ok = await askWord('Se borrarán TODOS los torneos, categorías, equipos, partidos, resultados, el historial de versiones, las inscripciones, invitaciones y bajas. Solo quedará su usuario. Antes se descargará en este teléfono una copia de seguridad completa.', { title: '⚠️ Reiniciar base de datos', word: 'REINICIAR', ok: 'Continuar' });
     if (!ok) return toast('No se borró nada');
-    const pass = await askText('Para confirmar, escriba su contraseña.', { title: '🔑 Contraseña de ' + auth.user, type: 'password', ok: 'Reiniciar todo', danger: true });
+    const name = await askText('Nombre del torneo nuevo. Se crea con las categorías Femenino, Juvenil y Libre, configuradas según el reglamento 26/27.', { title: '🏆 Torneo nuevo', value: NEW_TOR_NAME, ok: 'Continuar' });
+    if (name == null || !name.trim()) return toast('No se borró nada');
+    const pass = await askText('Para confirmar, escriba su contraseña.', { title: '🔑 Contraseña de ' + auth.user, type: 'password', ok: 'Respaldar y reiniciar', danger: true });
     if (!pass) return toast('No se borró nada');
-    const fresh = { torneos: { t1: newTorneo('Mi Torneo') } };
+    // Copia de seguridad completa antes de borrar (si no se pudo leer todo, se pregunta si seguir)
+    const full = await downloadFullBackup();
+    if (!full && !(await ask('No se pudieron leer las inscripciones o los usuarios para la copia (se descargó lo demás). ¿Reiniciar de todas formas?', { title: '⚠️ Copia incompleta', ok: 'Reiniciar', danger: true }))) return toast('No se borró nada');
+    const fresh = { torneos: { t1: newTorneoReglamento(name.trim().slice(0, 40)) } };
     fresh.torneos.t1.createdAt = Date.now();
     try {
       const { status, j } = await authCall({ action: 'resetAll', pass, data: fresh });
@@ -4260,7 +4302,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
       sync.dirty = false; sync.rev = -1; sync.base = null;
       saveLocal(); saveSync();
       orgs = null; render(); await pull(true); loadOrgs();
-      toast('✅ Base de datos reiniciada' + (j.removedUsers && j.removedUsers.length ? ' · usuarios eliminados: ' + j.removedUsers.join(', ') : ''));
+      toast('✅ Copia descargada y base de datos reiniciada: ' + fresh.torneos.t1.name + (j.removedUsers && j.removedUsers.length ? ' · usuarios eliminados: ' + j.removedUsers.join(', ') : ''));
     } catch (e) { toast('Sin conexión'); }
   },
   restoreVersion: async (d) => {
