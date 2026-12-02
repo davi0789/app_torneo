@@ -36,6 +36,10 @@ module.exports = async function handler(req, res) {
           }),
         });
       }
+      // Lectura pública (sin sesión): la red de Vercel la guarda 2 segundos y la entrega a todos los visitantes.
+      // Así 500 personas mirando el marcador generan las mismas consultas a la base de datos que una sola.
+      // Organizadores y árbitros (con sesión) siempre leen directo, sin caché.
+      if (!req.headers.authorization) res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=2, stale-while-revalidate=2');
       const since = q.since;
       if (since !== undefined) {
         const rev = Number((await redis(['GET', K_REV])) || 0);

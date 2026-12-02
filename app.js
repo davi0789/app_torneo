@@ -269,7 +269,7 @@ function openDialog({ title, message, input, options, okText = 'Aceptar', cancel
       <div class="dlg-btns ${options ? 'col' : ''}">${btns}</div></div>`;
     el.hidden = false;
     const inp = el.querySelector('#dlg-in');
-    setTimeout(() => (inp || el.querySelector('[data-dlg="ok"]') || el.querySelector('[data-dlg]')).focus(), 60);
+    setTimeout(() => { const f = inp || el.querySelector('[data-dlg="ok"]') || el.querySelector('[data-dlg]'); if (f) f.focus(); }, 60); // la ventana pudo cerrarse antes
     const done = (v) => { el.hidden = true; el.innerHTML = ''; document.removeEventListener('keydown', key, true); resolve(v); };
     const key = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); }
@@ -2807,7 +2807,9 @@ function syncText() {
 async function pull(full) {
   if (sync.mode === 'local' || sync.pushing) return;
   try {
-    const q = !full && sync.mode === 'online' ? `?since=${sync.rev}` : '';
+    // Con sesión (organizador o árbitro) se pide con "u=1": otra dirección que la red no guarda, siempre fresca
+    let q = !full && sync.mode === 'online' ? `?since=${sync.rev}` : '';
+    if (auth && auth.token) q += (q ? '&' : '?') + 'u=1';
     const { status, j } = await apiCall('GET', null, q);
     if (status === 404 || status === 501 || !j) return setMode('local');
     if (status !== 200) throw new Error(status);
@@ -2818,6 +2820,8 @@ async function pull(full) {
       return;
     }
     if (sync.dirty && sync.known && signedIn()) return schedulePush(0); // push combina si hay conflicto
+    // Una copia guardada por la red puede tener unos segundos de atraso: nunca volver a una versión anterior
+    if (sync.known && j.rev < sync.rev) return;
     if (j.rev !== sync.rev || !sync.known) adopt(j);
   } catch (e) {
     setMode('offline');
