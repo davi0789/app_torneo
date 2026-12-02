@@ -12,15 +12,26 @@ if redis.call('HLEN', KEYS[1]) > 0 then return 0 end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 return 1`;
 
+/* Usuario root: siempre existe (organizador) para crear los primeros usuarios. Ya no hay pantalla de "crear organizador".
+   Aquí solo se guarda el hash de su contraseña inicial (nunca la contraseña). Se puede cambiar con la variable ROOT_PASS_HASH
+   o desde la app con "Cambiar contraseña" (el cambio se respeta: solo se crea si no existe). Nadie puede eliminarlo ni quitarle el rol. */
+const ROOT = 'root';
+const ROOT_HASH = process.env.ROOT_PASS_HASH || 'ab3d09a2b2a7e55f18ff72f5f482a8a8:98e2566c298eba974b9a5029a9fd18527485f2f0f4c8d24403dadc1cc41483383a745afd20ce904aaa388235bf33c34f3914d97d2b1762ba6b6d9b115530e8c2';
+let rootReady = false;
+async function ensureRoot() {
+  if (rootReady) return;
+  await redis(['HSETNX', USERS, ROOT, ROOT_HASH]);
+  await redis(['HDEL', ROLES, ROOT]); // root siempre es organizador
+  rootReady = true;
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (!configured()) return res.status(501).json({ error: 'Base de datos no configurada' });
 
   try {
-    if (req.method === 'GET') {
-      const n = Number(await redis(['HLEN', USERS]));
-      return res.status(200).json({ setup: n === 0 });
-    }
+    await ensureRoot();
+    if (req.method === 'GET') return res.status(200).json({ setup: false });
     if (req.method !== 'POST') return res.status(405).json({ error: 'Método no permitido' });
 
     const b = readBody(req);
@@ -82,6 +93,7 @@ module.exports = async function handler(req, res) {
 
     if (action === 'setRole') {
       if (user === me) return res.status(400).json({ error: 'No puede cambiar su propio rol' });
+      if (user === ROOT) return res.status(400).json({ error: 'El usuario root siempre es organizador' });
       if (!validRole(b.role)) return res.status(400).json({ error: 'Rol no válido' });
       if (Number(await redis(['HEXISTS', USERS, user])) !== 1) return res.status(404).json({ error: 'Ese usuario no existe' });
       if (b.role === 'admin') await redis(['HDEL', ROLES, user]); else await redis(['HSET', ROLES, user, b.role]);
@@ -90,6 +102,7 @@ module.exports = async function handler(req, res) {
 
     if (action === 'remove') {
       if (user === me) return res.status(400).json({ error: 'No puede eliminar su propio usuario' });
+      if (user === ROOT) return res.status(400).json({ error: 'El usuario root no se puede eliminar' });
       await redis(['HDEL', USERS, user]);
       await redis(['HDEL', ROLES, user]);
       return res.status(200).json(await list());
@@ -104,7 +117,7 @@ module.exports = async function handler(req, res) {
       const tors = data && data.torneos && typeof data.torneos === 'object' ? Object.values(data.torneos) : [];
       const okData = tors.length === 1 && tors.every((t) => t && t.cats && Object.values(t.cats).every((c) => c && Array.isArray(c.teams) && c.teams.length === 0 && Array.isArray(c.matches) && c.matches.length === 0));
       if (!okData) return res.status(400).json({ error: 'Datos de reinicio no válidos' });
-      const others = (await redis(['HKEYS', USERS])).filter((u) => u !== me);
+      const others = (await redis(['HKEYS', USERS])).filter((u) => u !== me && u !== ROOT); // root se conserva
       for (const u of others) await redis(['HDEL', USERS, u]);
       await redis(['DEL', 'torneo:hist', 'torneo:insc', 'torneo:bajas', 'torneo:invit', ROLES]);
       const rev = Number((await redis(['GET', 'torneo:rev'])) || 0) + 1;

@@ -1736,8 +1736,8 @@ function viewAjustes() {
   <div class="card">
     <h2>Usuarios con acceso</h2>
     <p class="muted" style="font-size:14px"><b>Organizador:</b> inscribe, sortea, programa y anota todo. <b>Árbitro:</b> solo anota marcador, tarjetas, presentación, tiempos y W.O. en los partidos que se le asignen. El público solo ve.</p>
-    <div id="orgList">${orgs ? orgs.users.map((u) => { const r = roleName(u); return `<div class="org"><span>${r === 'arbitro' ? '🧑‍⚖️' : '👤'} ${esc(u)} <span class="badge ${r === 'arbitro' ? 'b-warn' : 'b-ok'}">${r === 'arbitro' ? 'Árbitro' : 'Organizador'}</span>${u === orgs.me ? ' <small>(usted)</small>' : ''}</span>
-      ${u === orgs.me ? '' : `<span class="row" style="flex-wrap:nowrap"><button class="btn ghost sm" data-a="orgRole" data-u="${esc(u)}" data-r="${r === 'arbitro' ? 'admin' : 'arbitro'}">${r === 'arbitro' ? 'Hacer organizador' : 'Hacer árbitro'}</button><button class="btn danger sm" data-a="delOrg" data-u="${esc(u)}">Quitar</button></span>`}</div>`; }).join('') : '<p class="muted">Cargando…</p>'}</div>
+    <div id="orgList">${orgs ? orgs.users.map((u) => { const r = roleName(u); return `<div class="org"><span>${r === 'arbitro' ? '🧑‍⚖️' : '👤'} ${esc(u)} <span class="badge ${r === 'arbitro' ? 'b-warn' : 'b-ok'}">${r === 'arbitro' ? 'Árbitro' : 'Organizador'}</span>${u === 'root' ? ' <small>(principal)</small>' : ''}${u === orgs.me ? ' <small>(usted)</small>' : ''}</span>
+      ${u === orgs.me || u === 'root' ? '' : `<span class="row" style="flex-wrap:nowrap"><button class="btn ghost sm" data-a="orgRole" data-u="${esc(u)}" data-r="${r === 'arbitro' ? 'admin' : 'arbitro'}">${r === 'arbitro' ? 'Hacer organizador' : 'Hacer árbitro'}</button><button class="btn danger sm" data-a="delOrg" data-u="${esc(u)}">Quitar</button></span>`}</div>`; }).join('') : '<p class="muted">Cargando…</p>'}</div>
     <form id="orgForm" class="grid2" style="margin-top:8px" autocomplete="off">
       <input id="o-user" placeholder="Nuevo usuario" autocapitalize="none" spellcheck="false" autocomplete="off">
       <input id="o-pass" type="password" placeholder="Contraseña" autocomplete="new-password">
@@ -1793,7 +1793,7 @@ function viewAjustes() {
   </div>
   ${online ? `<div class="card" style="border-color:var(--bad)">
     <h2>⚠️ Reiniciar todo</h2>
-    <p class="muted" style="font-size:14px">Primero descarga una copia de seguridad completa en este teléfono. Luego borra TODOS los torneos, equipos, partidos, resultados, inscripciones, invitaciones y el historial, y crea el torneo nuevo con las categorías Femenino, Juvenil y Libre configuradas según el reglamento 26/27. Solo queda su usuario (${esc(auth.user)}); los demás usuarios se eliminan. Pide su contraseña.</p>
+    <p class="muted" style="font-size:14px">Primero descarga una copia de seguridad completa en este teléfono. Luego borra TODOS los torneos, equipos, partidos, resultados, inscripciones, invitaciones y el historial, y crea el torneo nuevo con las categorías Femenino, Juvenil y Libre configuradas según el reglamento 26/27. Solo quedan su usuario (${esc(auth.user)}) y root; los demás usuarios se eliminan. Pide su contraseña.</p>
     <button class="btn danger block" data-a="resetAll">Reiniciar base de datos</button>
   </div>` : ''}
   <p class="muted" style="text-align:center;font-size:12px">Torneo Fútbol · funciona sin internet</p>`;
