@@ -1785,6 +1785,7 @@ function viewAjustes() {
       <button class="btn sm" type="submit" style="grid-column:1/3">＋ Agregar usuario</button>
     </form>
   </div>` : ''}
+  ${online ? reachHTML() : ''}
   ${torneoCard()}
   ${categoriesCard()}
   ${rulesCard()}
@@ -3054,8 +3055,63 @@ function pubPull() {
   return pull(!sync.known);
 }
 
+/* ---- Alcance: cuántas personas han visitado la app (api/visit) ----
+   Cada teléfono guarda un número al azar (nada personal) y avisa UNA sola vez cada vez que se abre la app.
+   No hay avisos repetidos ni conteo en vivo. No se cuentan organizadores ni árbitros con sesión iniciada.
+   El resumen solo se consulta cuando el organizador toca el botón de la tarjeta en Ajustes. */
+const VISIT_KEY = 'torneo-visitante';
+let reach = null; // resumen para Ajustes (solo organizadores)
+function visitorId() {
+  let id = '';
+  try { id = localStorage.getItem(VISIT_KEY) || ''; } catch (e) { /* nada */ }
+  if (!/^[a-z0-9]{8,32}$/.test(id)) {
+    id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 20);
+    try { localStorage.setItem(VISIT_KEY, id); } catch (e) { /* nada */ }
+  }
+  return id;
+}
+function visitPing() {
+  if (location.protocol === 'file:' || signedIn()) return;
+  const app = matchMedia('(display-mode: standalone)').matches || !!navigator.standalone;
+  fetch('api/visit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: visitorId(), app }), keepalive: true })
+    .catch(() => { /* sin conexión: no importa */ });
+}
+async function loadReach() {
+  try {
+    const { status, j } = await apiCall('GET', null, '', 'api/visit');
+    if (status === 401) return sessionExpired();
+    if (status === 200 && j) { reach = j; if (S.tab === 'ajustes') render(); return; }
+    toast((j && j.error) || 'No se pudo consultar');
+  } catch (e) { toast('Sin conexión. Intente de nuevo.'); }
+}
+function reachHTML() {
+  const btn = `<button class="btn ghost block sm" style="margin-top:8px" data-a="reachNow">${reach ? '🔄 Actualizar' : '📈 Ver visitas'}</button>`;
+  if (!reach) return `<div class="card"><h2>📈 Alcance de la app</h2><p class="muted" style="font-size:14px">Cuántas personas han entrado a ver el torneo, por día.</p>${btn}</div>`;
+  const r = reach, today = r.days[0] || { people: 0, visits: 0 };
+  const max = Math.max(1, ...r.days.map((d) => d.people));
+  const dname = (d) => new Date(d + 'T12:00').toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short' });
+  const stat = (n, label) => `<div style="flex:1;min-width:90px;text-align:center;padding:8px;border:1px solid var(--line);border-radius:10px"><div style="font-size:24px;font-weight:700">${n}</div><small class="muted">${label}</small></div>`;
+  return `<div class="card">
+    <h2>📈 Alcance de la app</h2>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      ${stat(today.people, 'personas hoy')}
+      ${stat(r.week, 'últimos 7 días')}
+      ${stat(r.month, 'últimos 30 días')}
+      ${stat(r.total, 'desde el inicio')}
+    </div>
+    <p class="muted" style="font-size:13px;margin:8px 0">📲 ${r.app} la usan instalada en el teléfono · ${today.visits} veces abierta hoy</p>
+    <table style="width:100%;font-size:13px;border-collapse:collapse">
+      <tr class="muted"><th style="text-align:left">Día</th><th></th><th>Personas</th><th>Veces abierta</th></tr>
+      ${r.days.map((d) => `<tr><td>${esc(dname(d.d))}</td><td style="width:35%"><div style="height:8px;border-radius:4px;background:var(--acc);width:${Math.round((100 * d.people) / max)}%"></div></td><td style="text-align:center">${d.people}</td><td style="text-align:center">${d.visits}</td></tr>`).join('')}
+    </table>
+    <small>"Personas" cuenta teléfonos distintos (aproximado, sin datos personales). No cuenta organizadores ni árbitros con sesión iniciada. Consultado a las ${new Date(r.at).toLocaleTimeString()}.</small>
+    ${btn}
+  </div>`;
+}
+
 function startSync() {
   if (location.protocol === 'file:') return setMode('local');
+  visitPing();
   if (hasSession()) pull(true);
   else if (sync.known && Date.now() - (sync.at || 0) < pubMin()) setMode('online', false); // recargó hace poco: usa lo guardado
   else pull(!sync.known);
@@ -3748,6 +3804,7 @@ const actions = {
     toast(sync.mode === 'offline' ? '⚠️ Sin conexión: se muestran los últimos datos guardados' : sync.rev !== rev ? '✅ Datos actualizados' : '✅ Ya está al día');
   },
   viewTeam: (d) => openModal('teamView', d.id),
+  reachNow: () => { loadReach(); toast('Consultando…'); },
   openSchedule: () => openModal('schedule', null),
   applySchedule: () => applySchedule(),
   clearSchedule: () => {
