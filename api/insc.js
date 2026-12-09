@@ -148,12 +148,19 @@ function playerIndex(data, regs, reg) {
   const tor = data && data.torneos && data.torneos[reg.tor];
   const catLabel = (k) => (tor && tor.cats[k] && tor.cats[k].name) || 'otra categoría';
   const live = new Set();
+  // Titular o suplente: lo sabe el equipo ya publicado de cada inscripción aprobada
+  const teamOfReg = new Map();
+  if (tor) for (const cat of Object.values(tor.cats || {})) for (const tm of cat.teams || []) if (tm.insc) teamOfReg.set(tm.insc, tm);
+  const role = (r, p) => {
+    const tm = teamOfReg.get(r.id), tp = tm && (tm.players || []).find((x) => norm(x.name) === norm(p.name));
+    return Rules.playerRole(tp ? { ...p, sub: !!tp.sub, num: tp.num !== undefined && tp.num !== '' ? tp.num : p.num } : p);
+  };
   for (const r of regs) {
     if (r.tor !== reg.tor || r.status === 'rechazada') continue;
     live.add(r.id);
     if (r.id === reg.id) continue;
     for (const p of r.players || []) {
-      add(norm(p.name), `${r.name} (${catLabel(r.cat)})`, p.doc, p.name);
+      add(norm(p.name), `${r.name} (${catLabel(r.cat)})${role(r, p)}`, p.doc, p.name);
       if (p.doc) docs.set(p.doc, `${r.name} (${catLabel(r.cat)})`);
     }
   }
@@ -161,7 +168,7 @@ function playerIndex(data, regs, reg) {
     for (const [k, cat] of Object.entries(tor.cats || {})) {
       for (const tm of cat.teams || []) {
         if ((reg.teamId && tm.id === reg.teamId) || (tm.insc && live.has(tm.insc))) continue;
-        for (const p of tm.players || []) add(norm(p.name), `${tm.name} (${catLabel(k)})`, '', p.name);
+        for (const p of tm.players || []) add(norm(p.name), `${tm.name} (${catLabel(k)})${Rules.playerRole(p)}`, '', p.name);
       }
     }
   }

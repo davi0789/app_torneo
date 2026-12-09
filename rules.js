@@ -25,8 +25,47 @@
   /** Palabras que identifican a la persona: sin partículas ni iniciales. */
   const nameWords = (s) => norm(s).split(' ').filter((w) => w.length > 1 && !PARTICLES.has(w));
   /**
+   * Cómo está el jugador en su equipo, para los avisos de nombres repetidos: " como titular #23", " como suplente #12".
+   * Si no se sabe si es titular o suplente (inscripción aún no aprobada): " con el #12". Sin datos: "".
+   */
+  function playerRole(p) {
+    if (!p) return '';
+    const num = p.num !== undefined && p.num !== null && String(p.num) !== '' ? ` #${p.num}` : '';
+    if (typeof p.sub === 'boolean') return ` como ${p.sub ? 'suplente' : 'titular'}${num}`;
+    return num ? ` con el${num}` : '';
+  }
+
+  /** Cuántas letras hay que agregar, quitar o cambiar para pasar de a a b (se deja de contar pasado max). */
+  function letterDiff(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      let best = i;
+      for (let j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (cur[j] < best) best = cur[j];
+      }
+      if (best > max) return max + 1;
+      prev = cur;
+    }
+    return prev[b.length];
+  }
+  /**
+   * ¿Es la misma palabra escrita un poco distinta? Palabras de 4 a 7 letras: 1 letra de diferencia
+   * (Adoni/Adonis, Josias/Jhosias, Kevin/Kevim); de 8 o más: hasta 2 (Hernández/Hernándes, Martínez/Martines).
+   * Palabras de 3 letras o menos deben ser iguales (Ana/Ena son nombres distintos).
+   */
+  function sameWord(a, b) {
+    if (a === b) return true;
+    const n = Math.min(a.length, b.length), max = n >= 8 ? 2 : n >= 4 ? 1 : 0;
+    return max > 0 && letterDiff(a, b, max) <= max;
+  }
+  /**
    * ¿Pueden ser la misma persona? Uno de los nombres está contenido en el otro, en el mismo orden y con al menos
    * nombre y apellido. Ej: "Ana Argueta" y "Ana Gabriela Argueta López", "David Gómez" y "David Antonio Gómez Vásquez".
+   * Se aceptan errores pequeños de escritura en cada palabra ("Adonis Ariel Martínez" y "Adoni Ariel Gómez Martínez"),
+   * siempre que al menos una palabra sea exactamente igual.
    * El mismo nombre exacto (sin importar mayúsculas, tildes ni espacios) no cuenta aquí: eso ya es "el mismo nombre".
    */
   function similarNames(a, b) {
@@ -34,9 +73,11 @@
     const x = nameWords(a), y = nameWords(b);
     const [s, l] = x.length <= y.length ? [x, y] : [y, x];
     if (s.length < 2) return false;
-    let i = 0;
-    for (const w of l) if (w === s[i]) i++;
-    return i === s.length;
+    let i = 0, exact = false;
+    for (const w of l) {
+      if (i < s.length && sameWord(w, s[i])) { if (w === s[i]) exact = true; i++; }
+    }
+    return i === s.length && exact;
   }
 
   /** Nombre de persona válido: solo letras, de 5 a 60, con al menos nombre y apellido. */
@@ -302,7 +343,7 @@
   }
 
   const api = {
-    TZ, norm, nameWords, similarNames, validPersonName, teamOf, tname, playerOf, evKey, evName, mById, hash36, pidFor, ensurePlayerIds, pidByName, newPlayerId, normalizeCat, stable,
+    TZ, norm, nameWords, similarNames, playerRole, validPersonName, teamOf, tname, playerOf, evKey, evName, mById, hash36, pidFor, ensurePlayerIds, pidByName, newPlayerId, normalizeCat, stable,
     SANC_DEF, sancRules, sancN, sancText, cardSanction, teamMatches, sanctionList, playedBetween, sancReason, suspendedIn,
     matchRules, schedAt, presentOf, legPts, seriesPts, seriesTied, needsExtra, needsPens,
     winner, loser, tieWinner, tieLoser, srcTeam, resetMatch, syncKO, firstLegDone, inscWindows,

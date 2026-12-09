@@ -324,13 +324,13 @@ function playerIndex(exceptTeamId) {
   for (const k of Object.keys(CATS_())) {
     for (const tm of CATS_()[k].teams) {
       if (tm.id === exceptTeamId) continue;
-      for (const p of tm.players) map.set(norm(p.name), `${tm.name} (${catName(k)})`);
+      for (const p of tm.players) map.set(norm(p.name), `${tm.name} (${catName(k)})${Rules.playerRole(p)}`);
     }
   }
   // Inscripciones en línea aún no aprobadas (solo las ve el organizador)
   for (const r of inscList || []) {
     if (r.tor !== S.tor || r.status === 'rechazada' || (exceptTeamId && r.teamId === exceptTeamId)) continue;
-    for (const p of r.players) if (!map.has(norm(p.name))) map.set(norm(p.name), `la inscripción de ${r.name} (${catName(r.cat)})`);
+    for (const p of r.players) if (!map.has(norm(p.name))) map.set(norm(p.name), `la inscripción de ${r.name} (${catName(r.cat)})${Rules.playerRole(p)}`);
   }
   return map;
 }
@@ -3398,7 +3398,7 @@ function checkCapPlayers() {
   const idx = new Map();
   const tor = S.torneos[capReg.tor];
   const orig = new Map();
-  if (tor) for (const c of Object.values(tor.cats)) for (const tm of c.teams) { if (tm.id === capReg.teamId) continue; for (const p of tm.players) { idx.set(norm(p.name), `${tm.name} (${c.name})`); orig.set(norm(p.name), p.name); } }
+  if (tor) for (const c of Object.values(tor.cats)) for (const tm of c.teams) { if (tm.id === capReg.teamId) continue; for (const p of tm.players) { idx.set(norm(p.name), `${tm.name} (${c.name})${Rules.playerRole(p)}`); orig.set(norm(p.name), p.name); } }
   const seen = new Map(), nums = new Map();
   let errors = 0, filled = 0;
   document.querySelectorAll('#c-players .cprow').forEach((row) => {
