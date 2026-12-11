@@ -225,6 +225,7 @@ function save() {
     sync.dirty = JSON.stringify(payload()) !== JSON.stringify(sync.base);
     saveSync();
     if (sync.dirty) schedulePush();
+    if (typeof updateMatchSync === 'function') updateMatchSync();
   }
 }
 
@@ -622,7 +623,7 @@ function podium() {
     }
     return p.slice(0, c.podium);
   }
-  if (ligaLike(c) && !needsFinal() && phase1Done()) {
+  if (ligaLike(c) && !needsFinal() && phase1Done() && t.groups[0]) {
     return standings(t.groups[0].teams, 'liga', '').slice(0, c.podium).map((r) => r.id);
   }
   return null;
@@ -1748,7 +1749,22 @@ function refSettingsHTML() {
     </div>
   </div>
   <h3>🧑‍⚖️ Mis partidos</h3>
-  ${myMatchesHTML()}`;
+  ${myMatchesHTML()}
+  ${rejectedHTML()}`;
+}
+/** Cambios que el servidor no aceptó (copia en este teléfono) con goles y tarjetas, para pasarlos a un organizador. */
+function rejectedHTML() {
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem('torneo-rechazados') || '[]'); } catch (e) { /* nada */ }
+  if (!list.length) return '';
+  const nm = (r, tid) => { const c = S.torneos[r.tor] && S.torneos[r.tor].cats[r.cat]; return Rules.tname(c || {}, tid); };
+  return `<div class="card"><h2>⛔ Cambios no aceptados por el servidor</h2>
+    <p class="muted" style="font-size:14px">Copia guardada en este teléfono. Muéstrela a un organizador para que lo corrija.</p>
+    ${list.slice().reverse().map((r) => { const m = r.match || {}; return `<div class="note warn" style="margin:6px 0;font-size:14px">
+      <b>${esc(nm(r, m.home))} ${m.hs}-${m.as} ${esc(nm(r, m.away))}</b> · ${esc(new Date(r.at).toLocaleString())}<br><small>${esc(r.error)}</small><br>
+      ${(m.goals || []).map((g) => `⚽ ${esc(g.player || (g.own ? 'Autogol' : 'Sin jugador'))} (${esc(nm(r, g.team))}) ${g.min}'`).join('<br>')}
+      ${(m.cards || []).length ? '<br>' + m.cards.map((c) => `${{ Y: '🟨', R: '🟥', W: '⬜' }[c.type] || ''} ${esc(c.player)} (${esc(nm(r, c.team))}) ${c.min}'`).join('<br>') : ''}</div>`; }).join('')}
+    <button class="btn ghost sm" data-a="clearRejected">Ya se corrigió: borrar esta lista</button></div>`;
 }
 /** Espacio que ocupan los datos del torneo respecto del máximo que acepta el servidor (879 KB). */
 const DATA_MAX = 900000;
@@ -1875,6 +1891,7 @@ function renderModal() {
     const m = mById(modal.id);
     if (!m) { modal = null; return renderModal(); }
     sheet.innerHTML = matchHTML(m);
+    updateMatchSync();
     updateClock();
     tick = setInterval(updateClock, 500);
   }
@@ -2324,18 +2341,26 @@ function updateClock() {
       : st.phase === 'over' ? (m.added ? `Terminó el tiempo agregado (+${m.added}')` : 'Tiempo cumplido')
         : m.runAt ? 'En juego' : m.elapsed ? 'Pausado' : 'Sin iniciar');
   }
-  if (!m.runAt || !canEditMatch(m)) return; // avisos de tiempo: organizador o árbitro del partido
-  if (st.ms >= periodLen(m) * 60000 && !m.alerted) {
-    m.alerted = true; save();
+  // Avisos de tiempo (vibración) para quien puede anotar. Solo el árbitro del partido (o un organizador si no tiene
+  // árbitro) guarda que ya avisó; un organizador que solo mira recuerda el aviso en este teléfono, sin guardar nada,
+  // así no choca con lo que envía el teléfono del árbitro.
+  if (!m.runAt || !canEditMatch(m)) return;
+  const owner = !m.ref || isMyMatch(m);
+  const seen = (k) => (owner ? m[k] : localAlerts.has(m.id + k + periodOf(m) + ':' + (m.added || 0)));
+  const mark = (k) => { if (owner) { m[k] = true; save(); } else localAlerts.add(m.id + k + periodOf(m) + ':' + (m.added || 0)); };
+  if (st.ms >= periodLen(m) * 60000 && !seen('alerted')) {
+    mark('alerted');
     if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 600]);
     toast(`⏰ Se cumplieron los ${periodLen(m)} minutos${pn ? ' del ' + periodName(m) : ''}${m.added ? ` · +${m.added}' de agregado` : ' · ¿agregar tiempo?'}`);
   }
-  if (m.added && st.phase === 'over' && !m.alertedAdd) {
-    m.alertedAdd = true; save();
+  if (m.added && st.phase === 'over' && !seen('alertedAdd')) {
+    mark('alertedAdd');
     if (navigator.vibrate) navigator.vibrate([600, 200, 600]);
     toast(`⏰ Terminó el tiempo agregado (+${m.added}')`);
   }
 }
+/** Avisos de tiempo ya mostrados en este teléfono (organizador que mira el partido de un árbitro). */
+const localAlerts = new Set();
 
 /** Sanciones que salen de este partido (por tarjetas y del comité), con ajuste del comité para organizadores. */
 function matchSanctionsHTML(m, adm) {
@@ -2425,6 +2450,38 @@ function forfeitGoals(win, pid, g) {
 const expelledIn = (m, tid) => new Set((m.cards || []).filter((c) => c.team === tid && c.type === 'R').map(evKey)).size;
 /** Opciones de cantidad de partidos para el comité. */
 const sancChoices = () => [1, 2, 3, 4, 5, 6, 8, 10].map((n, i) => ({ key: String(i + 1), label: sancText(n), value: n, style: 'ghost' })).concat({ key: 'T', label: 'Todo el torneo', value: 'all', style: 'danger' });
+/**
+ * Ayuda para quien anota (árbitro u organizador): el siguiente paso según el momento del partido y una guía completa.
+ * Así nadie duda qué tocar en la cancha.
+ */
+function matchHelpHTML(m) {
+  const R = matchRules(), two = (m.status === 'pend' ? R.halves : halvesOf(m)) > 1;
+  const cnt = (tid) => (presentOf(m, tid) || []).length;
+  let step;
+  if (m.status === 'pend') {
+    const short = [m.home, m.away].filter((tid) => cnt(tid) < R.minStart);
+    step = short.length
+      ? `<b>Paso 1 · Presentación:</b> abajo, toque el nombre de cada jugador que llegó (queda en color). Mínimo <b>${R.minStart}</b> por equipo. Falta en: ${short.map((x) => esc(tname(x))).join(' y ')}.`
+      : `<b>Paso 2 · Iniciar:</b> cuando el árbitro pite, toque <b>▶ Iniciar partido</b> (en el reloj). El reloj empieza a contar.`;
+  } else if (inBreak(m)) step = `<b>Descanso (${m.breakMin || 5} min).</b> Cuando los equipos vuelvan a la cancha, toque <b>▶ Iniciar 2º tiempo</b>.`;
+  else if ((m.shoot || []).length || (m.etDone && needsPens(m))) step = `<b>Penales:</b> por cada tiro toque <b>✅ Anotó</b> o <b>❌ Falló</b> en el equipo que tiró. Al final toque <b>✅ Finalizar partido</b>.`;
+  else if (inExtra(m)) step = `<b>Tiempo extra.</b> Anote goles igual que siempre. Al terminar el 1º toque <b>▶ 2º tiempo extra</b>; al terminar el 2º, <b>🏁 Terminar tiempo extra</b>.`;
+  else if (two && periodOf(m) === 1) step = `<b>1er tiempo en juego.</b> Gol: toque <b>⚽ Gol</b> debajo del equipo que anotó y luego el nombre del jugador. Al cumplirse los ${m.duration} minutos (el teléfono vibra), toque <b>☕ Fin del 1er tiempo</b>.`;
+  else step = `<b>${two ? '2º tiempo' : 'Partido'} en juego.</b> Gol: toque <b>⚽ Gol</b> debajo del equipo y luego el jugador. Cuando el árbitro pite el final, toque <b>✅ Finalizar partido</b> (abajo de todo) y confirme el marcador.`;
+  const open = modal && modal.help;
+  return `<div class="note nextstep">👉 ${step}
+    <div><button class="link" data-a="helpToggle">${open ? '▲ Ocultar la guía' : '📖 Ver la guía completa'}</button></div>
+    ${open ? `<ol class="guide">
+      <li><b>Presentación:</b> toque a cada jugador que llegó (mínimo ${R.minStart} por equipo). ⛔ = suspendido, no puede jugar. Los que lleguen tarde se pueden marcar después.</li>
+      <li><b>Iniciar:</b> ▶ Iniciar partido. Si un equipo no llega, pasados ${R.waitMin} minutos de la hora programada se habilita <b>🚫 Equipo no se presentó (W.O.)</b>: gana el otro ${R.woGoals}-0.</li>
+      <li><b>Gol:</b> ⚽ Gol debajo del equipo que anotó → toque al jugador. Arriba puede elegir 🎯 Gol de penal o ❌ Penal fallado. "Autogol de…" si lo metió un rival en su propia portería. Revise que aparezca en la lista con el nombre correcto.</li>
+      <li><b>Gol equivocado:</b> toque ✕ junto a ese gol en la lista (o − debajo del equipo para quitar el último). Siempre pide confirmar.</li>
+      <li><b>Tarjetas:</b> elija equipo y jugador en las listas, luego el color. 🟨 dos amarillas = expulsado automáticamente. ⬜ Blanca = ${R.whiteMin} minutos fuera; la app cuenta el tiempo y avisa cuando puede volver. Cada tarjeta pide confirmar el nombre.</li>
+      <li><b>Reloj:</b> ⏸ Pausar si se detiene el juego. +1' +2'… para el tiempo agregado.${two ? ` Al minuto ${m.duration}: ☕ Fin del 1er tiempo → descanso de ${R.breakMin} min → ▶ Iniciar 2º tiempo.` : ''}</li>
+      <li><b>Final:</b> ✅ Finalizar partido y confirme el marcador. Después ya no se puede cambiar (solo un organizador).</li>
+      <li><b>Señal:</b> arriba dice si todo está ✅ guardado. Sin señal, lo anotado queda en el teléfono y se envía solo al volver: no cierre sesión.</li>
+    </ol>` : ''}</div>`;
+}
 function matchHTML(m) {
   const adm = isAdmin(), ctl = canEditMatch(m); // ctl = organizador o el árbitro asignado a este partido
   const done = m.status === 'done';
@@ -2435,11 +2492,14 @@ function matchHTML(m) {
     ${id && teamById(id) && teamById(id).crest ? `<div class="mcrest-big">${crestHTML(teamById(id).crest, tname(id), 56)}</div>` : ''}
     <div class="tn">${esc(id ? tname(id) : srcLabel(src))}</div>
     <span class="big">${m.status === 'pend' && !adm ? '–' : val}</span>
-    ${edit ? `<div class="stepper"><button class="minus" data-a="goal" data-s="${s}" data-d="-1" aria-label="Quitar gol">−</button><button data-a="goalPick" data-s="${s}" aria-label="Gol">+</button></div>` : ''}
+    ${edit ? `<div class="stepper"><button class="minus" data-a="goal" data-s="${s}" data-d="-1" aria-label="Quitar gol">−</button><button class="gol" data-a="goalPick" data-s="${s}" aria-label="Anotar gol">⚽ Gol</button></div>` : ''}
   </div>`;
 
   let h = `<div class="mh"><h2>${esc(phaseLabel(m))}</h2><button class="x" data-a="close">✕</button></div><div class="mb">`;
   if (!ready) h += `<div class="note warn" style="margin-top:12px">Este partido se define cuando terminen los partidos anteriores.</div>`;
+  // Quien anota ve si lo anotado ya está guardado en línea
+  if (ctl && sync.mode !== 'local') h += `<div id="m-sync" class="msync"></div>`;
+  if (edit) h += matchHelpHTML(m);
   h += `<div class="score">${side(m.home, m.srcH, 'h', m.hs)}<div class="vs">-</div>${side(m.away, m.srcA, 'a', m.as)}</div>`;
   // En vivo: fase del partido para todos (1er tiempo, Descanso, 2º tiempo, Penales…)
   if (m.status === 'live') h += `<p style="text-align:center;margin:0 0 8px"><span class="badge b-live"><i class="pulse"></i>EN VIVO</span> <b data-cphase="${m.id}">${esc(livePhase(m))}</b>${pensShown(m) || (m.shoot || []).length ? ` · penales ${m.ph || 0}-${m.pa || 0}` : ''}</p>`;
@@ -2458,12 +2518,13 @@ function matchHTML(m) {
         <button class="btn danger sm" data-a="goalCancel">Cancelar</button>
       </div></div>`;
   }
-  const goalsList = (m.goals || []).filter((g) => g.player || g.own || g.pen);
+  // Quien anota ve todos los goles (también los "sin especificar") y puede quitar uno equivocado
+  const goalsList = (m.goals || []).filter((g) => edit || g.player || g.own || g.pen);
   const missList = m.penMiss || [];
   if (goalsList.length || missList.length) {
     const items = [...goalsList.map((g) => ({ g, min: g.min })), ...missList.map((x) => ({ x, min: x.min }))].sort((a, b) => a.min - b.min);
     h += `<ul class="goals">${items.map(({ g, x }) => (g
-      ? `<li class="${g.team === m.home ? 'gh' : 'ga'}">⚽ <b>${esc(g.own ? 'Autogol' : g.player ? evName(g) : 'Gol')}</b> <small>${g.forfeit ? 'por default' : g.min + "'"}${g.pen ? ' · penal' : ''}${g.own ? ' · de ' + esc(g.from || 'rival') : ''}</small></li>`
+      ? `<li class="${g.team === m.home ? 'gh' : 'ga'}">⚽ <b>${esc(g.own ? 'Autogol' : g.player ? evName(g) : 'Gol')}</b> <small>${g.forfeit ? 'por default' : g.min + "'"}${g.pen ? ' · penal' : ''}${g.own ? ' · de ' + esc(g.from || 'rival') : ''}${edit && !g.player && !g.own ? ' · sin jugador' : ''}</small>${edit ? ` <button data-a="goalDel" data-id="${esc(g.id)}" aria-label="Quitar este gol">✕</button>` : ''}</li>`
       : `<li class="${x.team === m.home ? 'gh' : 'ga'}">❌ <b>${esc(x.player ? evName(x) : tname(x.team))}</b> <small>${x.min}' · penal fallado</small>${edit ? ` <button data-a="penMissDel" data-id="${x.id}" aria-label="Quitar">✕</button>` : ''}</li>`)).join('')}</ul>`;
   }
   if (m.forfeit) {
@@ -2502,7 +2563,9 @@ function matchHTML(m) {
   }
 
   h += refPickHTML(m, adm);
-  if (ready && !done) h += lineupHTML(m, edit);
+  // Antes de iniciar va primero la presentación; con el partido en juego, primero el reloj (no hay que bajar a buscarlo)
+  const lineup = ready && !done ? lineupHTML(m, edit) : '';
+  if (m.status === 'pend') h += lineup;
 
   if (!done && (ctl || m.status === 'live')) {
     const running = !!m.runAt, two = (m.status === 'pend' ? matchRules().halves : halvesOf(m)) > 1;
@@ -2537,6 +2600,8 @@ function matchHTML(m) {
     h += `<p class="muted" style="text-align:center;margin:0">Partido finalizado · ${two ? `2 tiempos de ${m.duration} min` : `${m.duration} min`}${m.extraMin && m.prevMs != null && inExtra(m) ? ` + 2 tiempos extra de ${m.extraMin} min` : ''}${m.h1 && m.h1.added ? ` · 1T +${m.h1.added}'` : ''}${m.added ? ` · ${two ? '2T ' : ''}+${m.added}' agregado` : ''}</p>`;
   }
 
+  if (m.status !== 'pend') h += lineup;
+
   if (isKO && ready && needsPens(m) && (edit || m.ph != null)) {
     const kicks = m.shoot || [];
     const row = (tid) => kicks.filter((k) => k.team === tid).map((k) => (k.scored ? '✅' : '❌')).join(' ') || '—';
@@ -2558,7 +2623,7 @@ function matchHTML(m) {
   }
 
   // Tarjetas
-  if (ready && (adm || m.cards.length)) {
+  if (ready && (adm || edit || m.cards.length)) { // el árbitro del partido también ve el formulario (antes solo con tarjetas ya puestas)
     h += `<h3>Tarjetas</h3>`;
     if (edit) {
       const selTeam = modal && modal.cardTeam && [m.home, m.away].includes(modal.cardTeam) ? modal.cardTeam : m.home;
@@ -2566,8 +2631,12 @@ function matchHTML(m) {
       const wm = matchRules().whiteMin;
       h += `<div class="cardform">
         <select id="c-team" class="inp">${[m.home, m.away].map((id) => `<option value="${id}" ${id === selTeam ? 'selected' : ''}>${esc(tname(id))}</option>`).join('')}</select>
-        <input id="c-min" type="number" inputmode="numeric" min="0" placeholder="Minuto (auto)">
-        <select id="c-player" class="inp full">${(tm ? tm.players : []).map((p) => { const no = off.has(p.id) ? ' ⛔ suspendido' : pr && !pr.includes(p.id) ? ' (ausente)' : ''; return `<option value="${esc(p.id)}" ${no ? 'disabled' : ''}>${p.num ? esc(p.num) + ' · ' : ''}${esc(p.name)}${no}</option>`; }).join('')}</select>
+        <input id="c-min" type="number" inputmode="numeric" min="0" placeholder="Minuto (auto)" value="${esc(modal.cardMin || '')}">
+        <select id="c-player" class="inp full"><option value="">— Elija al jugador —</option>${(tm ? tm.players : []).map((p) => {
+          const exp = (m.cards || []).some((c) => c.team === selTeam && evKey(c) === p.id && c.type === 'R');
+          const no = off.has(p.id) ? ' ⛔ suspendido' : pr && !pr.includes(p.id) ? ' (ausente)' : exp ? ' 🟥 expulsado' : '';
+          return `<option value="${esc(p.id)}" ${no ? 'disabled' : ''} ${!no && modal.cardPid === p.id ? 'selected' : ''}>${p.num ? esc(p.num) + ' · ' : ''}${esc(p.name)}${no}</option>`;
+        }).join('')}</select>
         <button class="btn cy" data-a="card" data-type="Y">🟨 Amarilla</button>
         <button class="btn cr" data-a="card" data-type="R">🟥 Roja</button>
         <button class="btn ghost sm" data-a="card" data-type="W">⬜ Blanca (${wm}' fuera)</button>
@@ -2599,9 +2668,21 @@ function matchHTML(m) {
 function curMatch() { return modal && modal.type === 'match' ? mById(modal.id) : null; }
 /** El partido abierto, solo si este usuario puede anotar en él (organizador o su árbitro). */
 function editMatch() { const m = curMatch(); return canEditMatch(m) ? m : null; }
+/**
+ * El partido abierto después de una pregunta (ask, askChoice…). Mientras se respondía pudieron llegar datos del
+ * servidor (pasa después de cada guardado): el partido es entonces otro objeto y los cambios hechos en el anterior
+ * se perderían. Devuelve el actual si sigue siendo el mismo partido, o null si se cerró o cambió de partido.
+ */
+function sameMatch(m) { const c = editMatch(); return c && m && c.id === m.id ? c : null; }
 
-function finishMatch() {
-  const m = editMatch(); if (!m) return;
+async function finishMatch() {
+  let m = editMatch(); if (!m) return;
+  // Un partido que no se inició no se finaliza 0-0: se inicia, o se declara W.O. si un equipo no llegó
+  if (m.status === 'pend') {
+    if (!isAdmin()) return toast('El partido no se ha iniciado. Haga la presentación e inícielo, o use "Equipo no se presentó (W.O.)".');
+    if (!(await ask('Este partido no se inició con la app. ¿Registrar el resultado de todos modos? (Si un equipo no se presentó, use el W.O.)', { title: '⚠️ Partido sin iniciar', ok: 'Registrar resultado' }))) return;
+    m = sameMatch(m); if (!m) return;
+  }
   if (m.tieOf) {
     const ida = mById(m.tieOf);
     if (!ida || ida.status !== 'done') return toast('Primero finalice el partido de ida de esta serie');
@@ -2618,8 +2699,17 @@ function finishMatch() {
     const w = s.pa !== s.pb ? (s.pa > s.pb ? s.a : s.b) : (m.ph > m.pa ? m.home : m.away);
     extra = `\n\nSerie por puntos: ${tname(s.a)} ${s.pa} · ${tname(s.b)} ${s.pb}${s.pa === s.pb ? ` (penales ${m.ph}-${m.pa})` : ''}\nAvanza: ${tname(w)}`;
   }
+  const ph = m.ph, pa = m.pa, hs = m.hs, as = m.as;
   return ask(`${tname(m.home)} ${m.hs} - ${m.as} ${tname(m.away)}${!m.tieOf && m.ph != null ? `  (penales ${m.ph}-${m.pa})` : ''}${extra}`, { title: '✅ ¿Finalizar el partido?', ok: 'Finalizar' })
-    .then((ok) => { if (ok) finishNow(m); });
+    .then((ok) => {
+      if (!ok) return;
+      const cur = sameMatch(m);
+      if (!cur || cur.status === 'done') return toast(cur ? 'El partido ya estaba finalizado' : 'No se pudo finalizar: abra el partido de nuevo');
+      // Mientras se confirmaba pudo llegar un gol de otro teléfono: el resultado confirmado debe ser el que se ve
+      if (cur.hs !== hs || cur.as !== as) { renderModal(); return toast('⚠️ El marcador cambió mientras confirmaba. Revíselo y finalice de nuevo.'); }
+      cur.ph = ph; cur.pa = pa;
+      finishNow(cur);
+    });
 }
 /** Partido terminado: se quitan los datos internos del reloj que ya no sirven (los datos del torneo pesan menos). */
 function slimDone(m) { for (const k of ['alerted', 'alertedAdd', 'runAt', 'breakAt', 'breakMin', 'startedAt']) delete m[k]; }
@@ -2861,6 +2951,21 @@ function setMode(m, touch = true) {
   if (dot) { dot.className = 'sync ' + m; dot.title = syncText(); }
   const st = $('#sync-status');
   if (st) st.textContent = syncText();
+  updateMatchSync();
+}
+/** Estado del guardado para quien anota un partido (se ve dentro de la ventana del partido). */
+function matchSyncText() {
+  if (sync.mode === 'local') return '';
+  if (sync.mode === 'offline') return '⚠️ Sin señal: lo anotado queda guardado en este teléfono y se enviará solo al volver la señal. No cierre sesión ni borre datos.';
+  if (sync.mode === 'saving' || sync.dirty) return '⏳ Guardando en línea…';
+  if (sync.mode === 'online') return `✅ Todo guardado en línea · ${new Date(sync.last || Date.now()).toLocaleTimeString()}`;
+  return 'Conectando…';
+}
+function updateMatchSync() {
+  const el = $('#m-sync');
+  if (!el) return;
+  el.textContent = matchSyncText();
+  el.className = 'msync ' + (sync.mode === 'offline' ? 'off' : sync.mode === 'saving' || sync.dirty ? 'wait' : 'ok');
 }
 function syncText() {
   switch (sync.mode) {
@@ -2998,11 +3103,25 @@ async function pushRef() {
       } else if (status === 404 || status === 501) {
         return setMode('local');
       } else if (status >= 400 && status < 500) {
-        // El servidor rechazó el cambio (fuera de sus permisos o contra el reglamento): se descarta y se recarga
-        toast('⛔ ' + ((j && j.error) || 'El servidor no aceptó el cambio'));
-        sync.dirty = false; sync.pushing = false;
-        await pull(true);
-        return;
+        // El servidor rechazó el cambio (fuera de sus permisos o contra el reglamento). Se guarda una copia de lo
+        // rechazado en este teléfono (nada se pierde: un organizador puede pasarlo a mano), se descarta SOLO este
+        // partido y se siguen enviando los demás.
+        const err = (j && j.error) || 'El servidor no aceptó el cambio';
+        try {
+          const keep = JSON.parse(localStorage.getItem('torneo-rechazados') || '[]').slice(-19);
+          keep.push({ at: Date.now(), user: auth && auth.user, error: err, tor: c.tor, cat: c.cat, match: sent });
+          localStorage.setItem('torneo-rechazados', JSON.stringify(keep));
+        } catch (e) { /* nada */ }
+        const rest = refChanges().filter((x) => x.L.id !== sent.id);
+        const B = clone(c.B);
+        const cat = S.torneos[c.tor] && S.torneos[c.tor].cats[c.cat];
+        const i = cat ? cat.matches.findIndex((x) => x.id === sent.id) : -1;
+        if (i >= 0) cat.matches[i] = B; // vuelve a lo último que aceptó el servidor
+        sync.dirty = rest.length > 0;
+        saveLocal(); requestRender();
+        const g = sent.goals || [], tc = sent.cards || [];
+        openDialog({ title: '⛔ El servidor no aceptó el cambio', message: `${err}\n\nPartido: ${Rules.tname(cat || {}, sent.home)} ${sent.hs}-${sent.as} ${Rules.tname(cat || {}, sent.away)} (${g.length} gol${g.length === 1 ? '' : 'es'}, ${tc.length} tarjeta${tc.length === 1 ? '' : 's'}).\n\nSe guardó una copia en este teléfono. Anote lo que falte y avise a un organizador.`, okText: 'Entendido', cancelText: 'Cerrar' });
+        if (!rest.length) break;
       } else {
         throw new Error(status);
       }
@@ -3128,7 +3247,10 @@ function startSync() {
     const every = pubEvery();
     if (every && sync.mode !== 'local' && Date.now() - (sync.at || 0) >= every * 1000 - 500 && liveSoon()) pull(false);
   }, 5000);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pubPull(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') pubPull();
+    else if (sync.dirty && hasSession()) { clearTimeout(sync.timer); push(); } // bloqueó la pantalla o cambió de app: enviar ya lo anotado
+  });
   window.addEventListener('online', () => (sync.dirty ? push() : pubPull()));
   document.addEventListener('focusout', () => setTimeout(() => { if (sync.pendingRender && !isBusy()) render(); }, 300));
 }
@@ -3816,6 +3938,11 @@ const actions = {
       save(); closeModal(); render();
     });
   },
+  clearRejected: async () => {
+    if (!(await ask('Se borrará la copia de los cambios no aceptados de este teléfono.', { title: 'Borrar lista', ok: 'Borrar', danger: true }))) return;
+    try { localStorage.removeItem('torneo-rechazados'); } catch (e) { /* nada */ }
+    render();
+  },
   logout: () => {
     const go = () => {
       setAuth(null); orgs = null; inscList = null; inscBans = [];
@@ -4040,16 +4167,20 @@ const actions = {
   calMore: (d) => { if (d.d === 'allJ') calMore.allJ = !calMore.allJ; else calMore[d.d]++; render(); },
   viewTeamCat: (d) => { if (CATS_()[d.c]) S.cat = d.c; render(); openModal('teamView', d.id); },
   openMyMatch: (d) => { if (CATS_()[d.c]) S.cat = d.c; S.tab = 'partidos'; save(); render(); openModal('match', d.id); },
-  goal: (d) => {
-    // Quitar el último gol del equipo
-    const m = editMatch(); if (!m) return;
+  goal: async (d) => {
+    // Quitar el último gol del equipo (con confirmación: un toque sin querer no borra un gol)
+    let m = editMatch(); if (!m) return;
     const k = d.s === 'h' ? 'hs' : 'as', tid = d.s === 'h' ? m.home : m.away;
-    if (!m[k]) return;
+    if (!m[k]) return toast(`${tname(tid)} no tiene goles`);
+    const last = [...(m.goals || [])].reverse().find((g) => g.team === tid);
+    const desc = last ? `${last.own ? 'autogol' : last.player ? evName(last) : 'gol sin jugador'}${last.pen ? ' (penal)' : ''}, minuto ${last.min}'` : '';
+    if (!(await ask(`Se quitará el último gol de ${tname(tid)}${desc ? `: ${desc}` : ''}.\n\nMarcador: ${m.hs}-${m.as} → ${d.s === 'h' ? m.hs - 1 : m.hs}-${d.s === 'h' ? m.as : m.as - 1}`, { title: '➖ Quitar gol', ok: 'Quitar gol', danger: true }))) return;
+    m = sameMatch(m); if (!m || !m[k]) return;
     m[k]--;
     m.goals = m.goals || [];
     for (let i = m.goals.length - 1; i >= 0; i--) if (m.goals[i].team === tid) { m.goals.splice(i, 1); break; }
     modal.goalPick = null;
-    save(); renderModal();
+    save(); renderModal(); toast(`Gol quitado · ${m.hs}-${m.as}`);
   },
   goalPick: (d) => {
     if (!modal) return;
@@ -4057,10 +4188,11 @@ const actions = {
     if (m.status === 'pend') return toast('Primero haga la presentación de jugadores e inicie el partido');
     modal.goalPick = d.s; modal.goalMode = 'g'; renderModal();
   },
+  helpToggle: () => { if (modal) { modal.help = !modal.help; renderModal(); } },
   goalCancel: () => { if (modal) { modal.goalPick = null; modal.goalMode = null; renderModal(); } },
   goalMode: (d) => { if (modal && modal.goalPick) { modal.goalMode = d.m; renderModal(); } },
-  scorer: (d) => {
-    const m = editMatch(); if (!m || !modal.goalPick) return;
+  scorer: async (d) => {
+    let m = editMatch(); if (!m || !modal.goalPick) return;
     if (m.status === 'pend') return toast('Primero haga la presentación de jugadores e inicie el partido');
     const side = modal.goalPick, tid = side === 'h' ? m.home : m.away, rival = side === 'h' ? m.away : m.home;
     const mode = modal.goalMode || 'g';
@@ -4070,9 +4202,15 @@ const actions = {
     else if (d.pid) {
       const p = playerById(tid, d.pid);
       if (!p) { modal.goalPick = null; renderModal(); return toast('Ese jugador ya no está en el equipo'); }
+      if (m.status !== 'live') return toast('El partido no está en juego');
       const why = cantPlay(m, tid, p.id);
       if (why) return toast('⛔ ' + why);
       player = p.name; pid = p.id;
+      // Expulsado en este partido: solo si el gol fue antes de la expulsión (se anotó tarde)
+      if ((m.cards || []).some((c) => c.team === tid && evKey(c) === pid && c.type === 'R')) {
+        if (!(await ask(`${player} fue expulsado (roja) en este partido. Solo anote el gol si lo hizo ANTES de la expulsión.`, { title: '🟥 Jugador expulsado', ok: 'Sí, anotar el gol' }))) return;
+        m = sameMatch(m); if (!m || !modal.goalPick) return;
+      }
     }
     modal.goalPick = null; modal.goalMode = null;
     if (mode === 'x') {
@@ -4086,6 +4224,17 @@ const actions = {
     m[side === 'h' ? 'hs' : 'as']++;
     save(); renderModal();
     toast(`⚽ ${mode === 'p' ? 'Gol de penal' : 'Gol'} de ${tname(tid)}${player ? ' · ' + player : own ? ' (autogol)' : ''}`);
+  },
+  goalDel: async (d) => {
+    let m = editMatch(); if (!m) return;
+    const g = (m.goals || []).find((x) => x.id === d.id); if (!g) return;
+    const desc = `${g.own ? 'Autogol' : g.player ? evName(g) : 'Gol sin jugador'}${g.pen ? ' (penal)' : ''} · ${tname(g.team)} · minuto ${g.min}'`;
+    if (!(await ask(`Se quitará este gol:\n${desc}`, { title: '➖ Quitar gol', ok: 'Quitar gol', danger: true }))) return;
+    m = sameMatch(m); if (!m || !(m.goals || []).some((x) => x.id === d.id)) return;
+    m.goals = m.goals.filter((x) => x.id !== d.id);
+    m.hs = m.goals.filter((x) => x.team === m.home).length;
+    m.as = m.goals.filter((x) => x.team === m.away).length;
+    save(); renderModal(); toast(`Gol quitado · ${m.hs}-${m.as}`);
   },
   penMissDel: (d) => { const m = editMatch(); if (!m) return; m.penMiss = (m.penMiss || []).filter((x) => x.id !== d.id); save(); renderModal(); },
   /* Inscribir a un jugador en la cancha (organizador o árbitro del partido) */
@@ -4148,7 +4297,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     save(); renderModal();
   },
   start: async () => {
-    const m = editMatch(); if (!m || inBreak(m)) return;
+    let m = editMatch(); if (!m || inBreak(m)) return;
     if (m.status === 'pend') {
       // Validación al inicio: mínimo de jugadores presentes por equipo; si son menos de los de cancha, queda constancia
       const R = matchRules(), st = teamSize().starters;
@@ -4157,7 +4306,10 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
       if (short.length) return toast(`Para iniciar se necesitan al menos ${R.minStart} jugadores presentes. Falta en: ${short.map(tname).join(' y ')}`);
       const few = [m.home, m.away].filter((tid) => cnt(tid) < st);
       const ok = await ask(`${tname(m.home)}: ${cnt(m.home)} presentes\n${tname(m.away)}: ${cnt(m.away)} presentes${few.length ? `\n\nQueda constancia: ${few.map((tid) => `${tname(tid)} inicia con ${cnt(tid)} integrantes`).join('; ')}.` : ''}${R.halves > 1 ? `\n\n2 tiempos de ${m.duration} min, descanso de ${R.breakMin} min.` : ''}`, { title: '▶ Iniciar partido', ok: 'Iniciar' });
-      if (!ok || curMatch() !== m || m.status !== 'pend') return;
+      if (!ok) return;
+      m = sameMatch(m);
+      if (!m || m.status !== 'pend') return;
+      if ([m.home, m.away].some((tid) => cnt(tid) < R.minStart)) return toast('La presentación cambió: revise los jugadores presentes e inicie de nuevo');
       m.startedWith = { [m.home]: cnt(m.home), [m.away]: cnt(m.away) };
       Object.assign(m, { halves: R.halves, period: 1, breakMin: R.breakMin, startedAt: serverNow() });
     }
@@ -4166,10 +4318,10 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
   },
   /* Tiempo extra: 2 tiempos de extraMin minutos; si sigue el empate, penales */
   extraStart: async () => {
-    const m = editMatch(); if (!m || m.status !== 'live' || inExtra(m) || !needsExtra(m)) return;
+    let m = editMatch(); if (!m || m.status !== 'live' || inExtra(m) || !needsExtra(m)) return;
     const R = matchRules();
     if (!(await ask(`La serie está empatada en puntos. Según el reglamento se juegan 2 tiempos extra de ${R.extraMin} minutos y, si persiste el empate, penales.`, { title: '⏱ Tiempo extra', ok: 'Iniciar tiempo extra' }))) return;
-    if (curMatch() !== m) return;
+    m = sameMatch(m); if (!m || m.status !== 'live' || inExtra(m)) return;
     if (m.runAt) { m.elapsed += serverNow() - m.runAt; m.runAt = null; }
     const prev = (m.prevMs != null ? m.prevMs : periodOf(m) === 2 && m.h1 ? m.h1.elapsed : 0) + m.elapsed;
     Object.assign(m, { prevMs: prev, period: halvesOf(m) + 1, extraMin: R.extraMin, elapsed: 0, added: 0, alerted: false, alertedAdd: false, runAt: serverNow() });
@@ -4182,17 +4334,17 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     save(); renderModal(); toast('▶ Comienza el 2º tiempo extra');
   },
   extraEnd: async () => {
-    const m = editMatch(); if (!m || !inExtra(m) || m.etDone) return;
+    let m = editMatch(); if (!m || !inExtra(m) || m.etDone) return;
     if (!(await ask('Termina el tiempo extra. Si la serie sigue empatada en puntos, se define por penales.', { title: '🏁 Fin del tiempo extra', ok: 'Terminar' }))) return;
-    if (curMatch() !== m) return;
+    m = sameMatch(m); if (!m || !inExtra(m) || m.etDone) return;
     if (m.runAt) { m.elapsed += serverNow() - m.runAt; m.runAt = null; }
     m.etDone = true;
     save(); renderModal(); toast(needsPens(m) ? '🥅 Sigue el empate: penales' : 'Tiempo extra terminado: puede finalizar el partido');
   },
   endHalf: async () => {
-    const m = editMatch(); if (!m || m.status !== 'live' || halvesOf(m) < 2 || periodOf(m) !== 1 || inBreak(m)) return;
+    let m = editMatch(); if (!m || m.status !== 'live' || halvesOf(m) < 2 || periodOf(m) !== 1 || inBreak(m)) return;
     if (!(await ask(`Termina el 1er tiempo (${minuteText(m)}). Empieza el descanso de ${m.breakMin || 5} minutos.`, { title: '☕ Fin del 1er tiempo', ok: 'Ir al descanso' }))) return;
-    if (curMatch() !== m) return;
+    m = sameMatch(m); if (!m || m.status !== 'live' || periodOf(m) !== 1 || inBreak(m)) return;
     if (m.runAt) { m.elapsed += serverNow() - m.runAt; m.runAt = null; }
     m.h1 = { elapsed: m.elapsed, added: m.added || 0 };
     m.breakAt = serverNow();
@@ -4205,7 +4357,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
   },
   /* Equipo que no se presentó: después de la espera reglamentaria */
   wo: async () => {
-    const m = editMatch(); if (!m || m.status !== 'pend' || !m.home || !m.away) return;
+    let m = editMatch(); if (!m || m.status !== 'pend' || !m.home || !m.away) return;
     const R = matchRules(), at = schedAt(m);
     if (at && serverNow() < at + R.waitMin * 60000) return toast(`Aún no terminan los ${R.waitMin} minutos de espera`);
     const opts = [m.home, m.away].map((tid, i) => ({ key: String(i + 1), label: `${tname(tid)} no se presentó`, value: tid, style: 'danger' }));
@@ -4213,13 +4365,15 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     const who = await askChoice(`El equipo presente gana ${R.woGoals}-0 y se lleva los 3 puntos.${at ? '' : '\n\n⚠️ Este partido no tiene hora programada.'}`, opts, { title: '🚫 W.O. (no se presentó)' });
     if (!who) return;
     const note = await askText('Observación (opcional, queda registrada):', { title: 'W.O.', placeholder: 'Ej: esperamos hasta las 8:15' });
-    if (note == null || curMatch() !== m || m.status !== 'pend') return;
+    if (note == null) return;
+    m = sameMatch(m); if (!m || m.status !== 'pend') return;
     // Reglamento: el 2-0 se anota al jugador o jugadora que designe el equipo
     let goals = [];
     if (who !== 'both') {
       const win = who === m.home ? m.away : m.home;
       const pick = await pickDesignee(win, R.woGoals);
-      if (pick === null || curMatch() !== m || m.status !== 'pend') return;
+      if (pick === null) return;
+      m = sameMatch(m); if (!m || m.status !== 'pend') return;
       goals = forfeitGoals(win, pick, R.woGoals);
     }
     Object.assign(m, { wo: who, woAt: serverNow(), woBy: auth ? auth.user : 'local', woNote: note.trim().slice(0, 200), goals, ph: null, pa: null, runAt: null, status: 'done' });
@@ -4257,32 +4411,42 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     toast(m.added ? `⏱ Tiempo agregado: +${m.added}'` : 'Sin tiempo agregado');
   },
   card: async (d) => {
-    const m = editMatch(); if (!m) return;
-    const team = $('#c-team').value, pl = playerById(team, $('#c-player').value);
-    if (!pl) return toast('Seleccione un jugador');
-    const player = pl.name, pid = pl.id;
+    let m = editMatch(); if (!m) return;
     if (m.status === 'pend') return toast('Primero haga la presentación de jugadores e inicie el partido');
+    // Equipo y jugador guardados en la ventana (no en la lista): así una actualización de la pantalla no cambia al jugador elegido
+    const team = modal.cardTeam && [m.home, m.away].includes(modal.cardTeam) ? modal.cardTeam : m.home;
+    const pl = modal.cardPid ? playerById(team, modal.cardPid) : null;
+    if (!pl) return toast('Primero elija al jugador en la lista');
+    const player = pl.name, pid = pl.id;
     if (suspendedIn(m, team).some((x) => x.pid === pid)) return toast(`⛔ ${player} está suspendido y no puede jugar este partido`);
     const pr = presentOf(m, team);
     if (pr && !pr.includes(pid)) return toast(`${player} no está marcado como presente`);
-    let min = $('#c-min').value;
-    min = min === '' ? matchMinute(m) : Math.max(0, parseInt(min, 10) || 0);
-    const mine = m.cards.filter((c) => c.team === team && evKey(c) === pid);
-    if (mine.some((c) => c.type === 'R')) return toast(`${player} ya fue expulsado en este partido`);
+    const minIn = String(modal.cardMin || '').trim();
+    const mine = () => m.cards.filter((c) => c.team === team && evKey(c) === pid);
+    if (mine().some((c) => c.type === 'R')) return toast(`${player} ya fue expulsado en este partido`);
     const agg = d.type === 'R' && d.agg === '1';
-    if (agg) {
-      const ok = await ask(`${player} (${tname(team)}) recibe roja por agresión: queda fuera ${sancText(sancN(sancRules().agg))}.`, { title: '🟥 Roja con agresión', ok: 'Confirmar', danger: true });
-      const cur = curMatch();
-      if (!ok || cur !== m) return;
-    }
-    const yellows = mine.filter((c) => c.type === 'Y').length;
+    const R = sancRules(), wm = matchRules().whiteMin;
+    const yellows0 = mine().filter((c) => c.type === 'Y').length;
+    // Confirmación con el nombre: evita la tarjeta al jugador equivocado
+    const who = `${pl.num ? '#' + pl.num + ' ' : ''}${player} (${tname(team)})`;
+    const what = d.type === 'W' ? { t: '⬜ Tarjeta blanca', m: `${who} sale ${wm} minutos de juego. La app avisa cuando puede volver.` }
+      : agg ? { t: '🟥 Roja con agresión', m: `${who}: expulsado y queda fuera ${sancText(sancN(R.agg))}.` }
+        : d.type === 'R' ? { t: '🟥 Roja', m: `${who}: expulsado.\n${yellows0 ? `Con amarilla + roja: ${sancText(sancN(R.yr))} de suspensión.` : `Roja directa: ${sancText(sancN(R.r))} de suspensión.`}` }
+          : yellows0 ? { t: '🟨 Segunda amarilla', m: `${who} ya tiene una amarilla: queda EXPULSADO (roja automática) y ${sancText(sancN(R.y2))} de suspensión.` }
+            : { t: '🟨 Amarilla', m: `${who}.` };
+    const ok = await ask(`${what.m}${minIn ? `\n\nMinuto: ${minIn}'` : ''}`, { title: what.t, ok: 'Confirmar', danger: d.type === 'R' || (d.type === 'Y' && yellows0 > 0) });
+    if (!ok) return;
+    m = sameMatch(m); if (!m || m.status === 'done') return toast('No se registró: abra el partido de nuevo');
+    if (mine().some((c) => c.type === 'R')) return toast(`${player} ya fue expulsado en este partido`);
+    const yellows = mine().filter((c) => c.type === 'Y').length;
+    const min = minIn === '' ? matchMinute(m) : Math.max(0, parseInt(minIn, 10) || 0);
     const id = uid();
+    modal.cardPid = ''; modal.cardMin = ''; // la siguiente tarjeta empieza sin jugador elegido
     if (d.type === 'W') {
       // Tarjeta blanca: 2 minutos de juego fuera (el reloj pausado o el descanso no descuentan)
-      const ms = matchRules().whiteMin * 60000;
-      m.cards.push({ id, team, player, pid, type: 'W', min, wAt: playMs(m), wMs: ms });
+      m.cards.push({ id, team, player, pid, type: 'W', min, wAt: playMs(m), wMs: wm * 60000 });
       save(); renderModal();
-      return toast(`⬜ Blanca · ${player}: ${matchRules().whiteMin} minutos fuera`);
+      return toast(`⬜ Blanca · ${player}: ${wm} minutos fuera`);
     }
     m.cards.push({ id, team, player, pid, type: d.type, min, ...(agg ? { agg: true } : {}) });
     // Doble amarilla = roja automática
@@ -4291,10 +4455,17 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     if (d.type === 'Y' && yellows >= 1) toast(`🟥 Segunda amarilla: ${player} expulsado (roja automática)`);
     else toast(`${d.type === 'Y' ? '🟨 Amarilla' : agg ? '🟥 Roja con agresión' : '🟥 Roja'} · ${player}`);
   },
-  delCard: (d) => {
-    const m = editMatch(); if (!m) return;
+  delCard: async (d) => {
+    let m = editMatch(); if (!m) return;
+    const cd = m.cards.find((c) => c.id === d.id); if (!cd) return;
+    const kind = { Y: '🟨 amarilla', R: '🟥 roja', W: '⬜ blanca' }[cd.type] || 'tarjeta';
+    if (!(await ask(`Se quitará la ${kind} de ${evName(cd)} (${cd.min}').`, { title: 'Quitar tarjeta', ok: 'Quitar', danger: true }))) return;
+    m = sameMatch(m); if (!m) return;
     m.cards = m.cards.filter((c) => c.id !== d.id && c.from !== d.id); // si se quita la 2ª amarilla, se quita su roja
-    save(); renderModal();
+    // Si al jugador le queda menos de 2 amarillas, la roja automática de doble amarilla ya no corresponde
+    const k = evKey(cd), ys = m.cards.filter((c) => c.team === cd.team && evKey(c) === k && c.type === 'Y').length;
+    if (ys < 2) m.cards = m.cards.filter((c) => !(c.auto && c.team === cd.team && evKey(c) === k));
+    save(); renderModal(); toast('Tarjeta quitada');
   },
   /* Ajuste del comité a la sanción de una tarjeta (apelación): cambia los partidos o la anula, con motivo */
   sancAdj: async (d) => {
@@ -4308,7 +4479,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     const reason = await askText(n === 'rule' ? 'Motivo para volver a la regla:' : 'Motivo de la decisión del comité (queda registrado y es público):', { title: 'Motivo', placeholder: 'Ej: apelación aprobada en reunión del 3/12' });
     if (reason == null) return;
     if (reason.trim().length < 5) return toast('Escriba el motivo (al menos 5 letras)');
-    const cur = curMatch(); if (!cur) return;
+    const cur = sameMatch(m); if (!cur) return;
     const adj = Object.assign({}, cur.sancAdj);
     if (n === 'rule') delete adj[d.pid];
     else adj[d.pid] = { n, reason: reason.trim().slice(0, 200), by: auth ? auth.user : 'local', at: Date.now() };
@@ -4329,7 +4500,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     const reason = await askText('Motivo (queda registrado y es público):', { title: 'Motivo', placeholder: 'Ej: informe del árbitro por agresión verbal' });
     if (reason == null) return;
     if (reason.trim().length < 5) return toast('Escriba el motivo (al menos 5 letras)');
-    const cur = curMatch(); if (!cur) return;
+    const cur = sameMatch(m); if (!cur) return;
     cur.sancExtra = (cur.sancExtra || []).concat({ id: uid(), team, pid, player: playerById(team, pid).name, n, reason: reason.trim().slice(0, 200), by: auth ? auth.user : 'local', at: Date.now() });
     save(); renderModal();
     toast(`Sanción registrada: ${sancText(sancN(n))}`);
@@ -4353,7 +4524,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
   },
   /* Perder por default (organizador): 2-0 y 3 puntos para el rival; los goles al jugador que designe el equipo */
   forfeit: async (d) => {
-    const m = curMatch(); if (!m || !isAdmin() || !m.home || !m.away || m.wo || m.forfeit) return;
+    let m = curMatch(); if (!m || !isAdmin() || !m.home || !m.away || m.wo || m.forfeit) return;
     const R = matchRules();
     const loser = d.team || await askChoice('¿Qué equipo pierde el partido por default?', [m.home, m.away].map((tid, i) => ({ key: String(i + 1), label: tname(tid), value: tid, style: 'danger' })), { title: '⚖️ Perder por default' });
     if (!loser) return;
@@ -4366,7 +4537,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     const pick = await pickDesignee(win, R.woGoals);
     if (pick === null) return;
     if (!(await ask(`${tname(loser)} pierde por default: ${reason}.\n\n${tname(win)} gana ${R.woGoals}-0 y se lleva los 3 puntos. Las tarjetas y sanciones del partido se mantienen.`, { title: '⚖️ Confirmar', ok: 'Aplicar', danger: true }))) return;
-    const cur = curMatch(); if (cur !== m) return;
+    m = sameMatch(m); if (!m || m.wo || m.forfeit) return;
     if (m.runAt) { m.elapsed += serverNow() - m.runAt; m.runAt = null; }
     m.forfeit = { team: loser, reason: reason.slice(0, 120), note: reason === note.trim() ? '' : note.trim().slice(0, 200), by: auth ? auth.user : 'local', at: serverNow(),
       prev: { hs: m.hs, as: m.as, goals: m.goals || [], ph: m.ph, pa: m.pa, status: m.status, shoot: m.shoot || [] } };
@@ -4587,7 +4758,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
 const PUBLIC_ACTIONS = new Set(['cat', 'tab', 'close', 'view', 'refresh', 'calMore', 'viewTeam', 'viewTeamCat', 'openMatch', 'syncInfo', 'syncNow', 'install', 'openTorneos', 'switchTorneo', 'theme', 'share', 'scrollRow', 'openCompare',
   'capOpen', 'capSave', 'capBaja', 'capLogout', 'openRules', 'crestRandom', 'crestNone', 'crestPreset', 'crestSet']);
 /** Acciones del árbitro (cada una revisa además que sea SU partido: editMatch). */
-const REF_ACTIONS = new Set(['openMyMatch', 'addOnField', 'changePass', 'logout', 'goal', 'goalPick', 'goalCancel', 'goalMode', 'scorer', 'penMissDel', 'present', 'presentAll',
+const REF_ACTIONS = new Set(['openMyMatch', 'addOnField', 'changePass', 'logout', 'clearRejected','goal', 'goalDel', 'goalPick', 'helpToggle', 'goalCancel', 'goalMode', 'scorer', 'penMissDel', 'present', 'presentAll',
   'start', 'pause', 'addTime', 'endHalf', 'secondHalf', 'extraStart', 'extraNext', 'extraEnd', 'wo', 'kick', 'kickUndo', 'card', 'delCard', 'finish']);
 
 document.addEventListener('submit', async (e) => {
@@ -4657,6 +4828,7 @@ document.addEventListener('input', (e) => {
   if (e.target.matches('[data-pl]')) checkPlayers();
   if (e.target.matches('[data-cpl]')) { const row = e.target.closest('.cprow'); if (row) row.dataset.srv = ''; checkCapPlayers(); }
   if (e.target.id === 'f-name' && modal && modal.crest && modal.crest.e === 'inicial') updateCrestUI();
+  if (e.target.id === 'c-min' && modal) modal.cardMin = e.target.value;
 });
 
 document.addEventListener('change', (e) => {
@@ -4766,7 +4938,9 @@ document.addEventListener('change', (e) => {
     m.alerted = false; save(); updateClock();
     return;
   }
-  if (el.id === 'c-team' && modal) { modal.cardTeam = el.value; renderModal(); return; }
+  if (el.id === 'c-team' && modal) { modal.cardTeam = el.value; modal.cardPid = ''; renderModal(); return; }
+  if (el.id === 'c-player' && modal) { modal.cardPid = el.value; el.blur(); return; }
+  if (el.id === 'c-min' && modal) { modal.cardMin = el.value; return; }
   if (['m-date', 'm-time', 'm-field'].includes(el.id)) {
     const m = editMatch(); if (!m || !isAdmin()) return;
     m[{ 'm-date': 'date', 'm-time': 'time', 'm-field': 'field' }[el.id]] = el.value.trim();

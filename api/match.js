@@ -41,8 +41,14 @@ function validate(t, cur, next, now) {
     const s = pr.find((pid) => sus.has(pid));
     if (s) return `${(Rules.playerOf(t, tid, s) || {}).name || 'Un jugador'} está suspendido y no puede estar en la presentación`;
   }
+  // Finalizar sin haber iniciado (y sin W.O.): un partido no jugado no puede quedar 0-0
+  if ((cur.status || 'pend') === 'pend' && next.status === 'done' && !next.wo && !next.startedWith) return 'El partido no se ha iniciado: inícielo, o si un equipo no se presentó declare el W.O.';
+  // ¿El partido se está jugando? Ya estaba en juego, o se inicia en este mismo envío: con mala señal el teléfono
+  // junta el inicio, los goles, las tarjetas y hasta el final del partido en un solo envío.
+  const startsNow = (cur.status || 'pend') === 'pend' && !next.wo && ['live', 'done'].includes(next.status);
+  const inPlay = (cur.status || 'pend') === 'live' || startsNow;
   // Iniciar: mínimo de jugadores presentes por equipo
-  if ((cur.status || 'pend') === 'pend' && next.status === 'live') {
+  if (startsNow) {
     const short = sides.filter((tid) => (Rules.presentOf(next, tid) || []).length < R.minStart);
     if (short.length) return `Para iniciar se necesitan al menos ${R.minStart} jugadores presentes (${short.map((x) => Rules.tname(t, x)).join(' y ')})`;
   }
@@ -68,7 +74,7 @@ function validate(t, cur, next, now) {
   for (const g of next.goals || []) {
     if (!sides.includes(g.team)) return 'Hay un gol de un equipo que no juega este partido';
     if (curGoals.has(g.id)) continue;
-    if ((cur.status || 'pend') !== 'live') return 'Los goles se anotan con el partido en juego';
+    if (!inPlay) return 'Los goles se anotan con el partido en juego';
     if (g.pid) {
       if (!isPlayer(g.team, g.pid)) return 'Hay un gol de un jugador que no es del equipo';
       if (suspended(g.team).has(g.pid)) return `${g.player || 'El jugador'} está suspendido y no puede anotar`;
@@ -85,7 +91,7 @@ function validate(t, cur, next, now) {
   for (const c of next.cards || []) {
     if (!sides.includes(c.team) || !['Y', 'R', 'W'].includes(c.type)) return 'Tarjeta no válida';
     if (curCards.has(c.id)) continue;
-    if ((cur.status || 'pend') !== 'live') return 'Las tarjetas se registran con el partido en juego';
+    if (!inPlay) return 'Las tarjetas se registran con el partido en juego';
     if (!c.pid || !isPlayer(c.team, c.pid)) return 'Hay una tarjeta para un jugador que no es del equipo';
     if (suspended(c.team).has(c.pid)) return `${c.player || 'El jugador'} está suspendido`;
   }
