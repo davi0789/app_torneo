@@ -1111,7 +1111,7 @@ function viewEquipos() {
   if (t.stage === 'inscripcion') {
     h += `<button class="btn block" data-a="newTeam">＋ Inscribir equipo</button><div style="height:12px"></div>`;
   } else {
-    h += `<div class="note">Sorteo realizado: aún puede editar integrantes y pagos, pero no agregar ni eliminar equipos.</div>`;
+    h += `<div class="note">Sorteo realizado: aún puede editar integrantes y pagos, pero no eliminar equipos. Un equipo que llega tarde se agrega aprobando su inscripción en línea (antes de la fase final): la app le pregunta el grupo y crea sus partidos.</div>`;
   }
   h += inscAdminCard();
   h += playerSearchHTML();
@@ -1276,6 +1276,7 @@ function drawInfoHTML(t) {
   if (t.drawInfo) h += `🎲 Sorteo realizado el ${fmtAt(t.drawInfo.at)}${t.drawInfo.by && t.drawInfo.by !== 'local' ? ' por ' + esc(t.drawInfo.by) : ''}`;
   if (t.drawInfo && t.drawInfo.num > 1) h = h.replace('🎲 Sorteo realizado', `🎲 Sorteo oficial (n.° ${t.drawInfo.num})`);
   if (t.finalInfo) h += `${h ? '<br>' : ''}🏁 Fase final generada el ${fmtAt(t.finalInfo.at)}${t.finalInfo.by && t.finalInfo.by !== 'local' ? ' por ' + esc(t.finalInfo.by) : ''}${t.finalInfo.pairing ? ' · cruces ' + esc(PAIRING_TEXT[t.finalInfo.pairing] || '') : ''}`;
+  for (const x of t.lateAdds || []) h += `${h ? '<br>' : ''}➕ ${esc(x.name)} se agregó${x.group ? ' al grupo ' + esc(x.group) : ''} después del sorteo${x.added ? ' (sus partidos se sortearon)' : ''}, el ${fmtAt(x.at)}${x.by && x.by !== 'local' ? ' por ' + esc(x.by) : ''}`;
   for (const x of t.drawLog || []) h += `${h ? '<br>' : ''}⚠️ ${x.type === 'draw' ? 'Un sorteo' : 'Una fase final'} del ${fmtAt(x.at)} fue anulado${x.annulledBy && x.annulledBy !== 'local' ? ' por ' + esc(x.annulledBy) : ''} el ${fmtAt(x.annulledAt)}`;
   return h ? `<p class="muted" style="font-size:13px;margin:-6px 0 12px">${h}</p>` : '';
 }
@@ -1322,7 +1323,7 @@ function phasesHTML() {
   if (p1.length) {
     h += `<h3>${ligaLike(c) ? 'Fase regular' : 'Fase de grupos'} · ${p1.filter((m) => m.status === 'done').length}/${p1.length}</h3>`;
     // Se muestran la jornada en curso y sus vecinas; las demás con "Ver todas las jornadas"
-    const rounds = [...new Set(p1.map((m) => m.round))];
+    const rounds = [...new Set(p1.map((m) => m.round))].sort((a, b) => a - b);
     let ci = rounds.findIndex((r) => p1.some((m) => m.round === r && m.status !== 'done'));
     if (ci < 0) ci = rounds.length - 1;
     const shown = calMore.allJ ? rounds : rounds.slice(Math.max(0, ci - 1), ci + 2);
@@ -2881,8 +2882,18 @@ function mergeCat(L, B, R) {
     const drawL = !same(L.groups, B.groups), drawR = !same(R.groups, B.groups);
     const koIds = (x) => (x.matches || []).filter((m) => m.phase === 'ko').map((m) => m.id).sort().join();
     const koL = koIds(L) !== koIds(B), koR = koIds(R) !== koIds(B);
-    const meta = ['drawInfo', 'finalInfo', 'tieOverride', 'drawLog', 'manualClosed'];
-    if (drawL && drawR) {
+    const meta = ['drawInfo', 'finalInfo', 'tieOverride', 'drawLog', 'manualClosed', 'lateAdds'];
+    // Equipo agregado después del sorteo (mismo sorteo, grupos con un equipo más): no es un sorteo nuevo,
+    // así que los partidos se combinan uno por uno y no se pierde lo que un árbitro anotó mientras tanto.
+    const lateOnly = (X) => same(X.drawInfo, B.drawInfo) && X.stage === B.stage && (X.groups || []).length === (B.groups || []).length
+      && (B.groups || []).every((g, i) => X.groups[i].name === g.name && g.teams.every((id) => X.groups[i].teams.includes(id)));
+    if (drawL && lateOnly(L) && (!drawR || lateOnly(R))) {
+      o.groups = clone(R.groups || L.groups);
+      L.groups.forEach((g, i) => { for (const id of g.teams) if (!o.groups[i].teams.includes(id)) o.groups[i].teams.push(id); });
+      meta.forEach((k) => { if (k !== 'lateAdds' && !same(L[k], B[k])) o[k] = L[k]; });
+      o.lateAdds = [...(R.lateAdds || []), ...(L.lateAdds || []).filter((x) => !(R.lateAdds || []).some((y) => y.team === x.team))];
+      o.matches = mergeList(L.matches, B.matches, R.matches, mergeMatch);
+    } else if (drawL && drawR) {
       // Ambos sortearon a la vez: se mantiene el sorteo que llegó primero al servidor
       mergeNotices.push(`Otro organizador ya había realizado el sorteo de ${R.name || 'la categoría'}. Se mantiene ese sorteo.`);
     } else if (drawL) {
@@ -3715,18 +3726,96 @@ function inscAdminHTML(id) {
   </div>`;
 }
 
+/**
+ * Equipo que llega después del sorteo (acuerdo del comité). Solo en la fase de grupos o liga, antes de la fase final
+ * y sin partidos en juego. Pregunta el grupo y confirma. Devuelve { group } o null.
+ */
+async function lateAddAsk(c, name) {
+  const fmt = c.config.format;
+  if (c.stage !== 'fase1' || c.matches.some((m) => m.phase === 'ko') || !['grupos', 'liga', 'manual'].includes(fmt) || !(c.groups || []).length) {
+    toast(`${c.name} ya está en la fase final: no se pueden agregar equipos nuevos`);
+    return null;
+  }
+  if (c.matches.some((m) => m.status === 'live')) {
+    toast('Hay un partido en juego en esta categoría. Agregue el equipo cuando termine.');
+    return null;
+  }
+  let group = c.groups[0].name;
+  if (c.groups.length > 1) {
+    const min = Math.min(...c.groups.map((g) => g.teams.length));
+    group = await askChoice(`El sorteo de ${c.name} ya se realizó. ¿A qué grupo entra ${name}?`,
+      c.groups.map((g, i) => ({ key: g.name || String(i + 1), label: `Grupo ${g.name} (${g.teams.length} equipos)${g.teams.length === min ? ' ⭐' : ''}`, value: g.name, style: g.teams.length === min ? '' : 'ghost' })),
+      { title: '➕ Equipo después del sorteo' });
+    if (group == null) return null;
+  }
+  const g = c.groups.find((x) => x.name === group);
+  const n = g.teams.length;
+  const where = group ? `el grupo ${group}` : 'la tabla';
+  // Sorteo de los partidos del equipo nuevo: se muestra antes de confirmar y se aplica igual (mismo número de sorteo)
+  const seed = (Math.random() * 4294967296) >>> 0;
+  let detail = '';
+  if (fmt !== 'manual') {
+    const prev = clone(c), NEW = '__nuevo__';
+    prev.groups.find((x) => x.name === group).teams.push(NEW);
+    const plan = Rules.lateSchedule(prev, NEW, group, legsOf(c.config), seed);
+    if (!plan) { toast('No se pudo armar el calendario del equipo nuevo'); return null; }
+    const tn = (id) => (id === NEW ? name : (c.teams.find((x) => x.id === id) || {}).name || '?');
+    const vuelta = (L) => (legsOf(c.config) === 2 ? (L === 1 ? '1ª vuelta' : '2ª vuelta') : '');
+    for (let L = 1; L <= legsOf(c.config); L++) {
+      const list = plan.add.filter((a) => a.leg === L).sort((a, b) => a.round - b.round);
+      detail += `\n\n🎲 ${vuelta(L) ? vuelta(L) + ' · ' : ''}partidos sorteados (sin fecha):\n` + list.map((a) => `J${a.round}: ${tn(a.home)} vs ${tn(a.away)}`).join('\n');
+    }
+    const own = plan.moves.filter((mv) => { const m = c.matches.find((x) => x.id === mv.id); return m && m.group === group; });
+    const others = plan.moves.length - own.length;
+    detail += own.length
+      ? `\n\n🔁 Para que nadie juegue dos veces en una jornada cambian de jornada ${own.length} partido(s) sin fecha:\n` + own.map((mv) => { const m = c.matches.find((x) => x.id === mv.id); return `${tn(m.home)} vs ${tn(m.away)}: J${m.round} → J${mv.round}`; }).join('\n')
+      : '\n\n✅ Ningún partido existente cambia de jornada.';
+    if (others) detail += `\n\n⚠️ Se agregan jornadas: la 2ª vuelta de los demás grupos se corre ${plan.shift} jornada(s) (${others} partidos, ninguno con fecha cambia de día).`;
+  }
+  const ok = await ask(`${name} entrará en ${where} (pasa de ${n} a ${n + 1} equipos).\n\nNo cambia ninguna fecha ni hora programada ni ningún partido jugado.${detail}\n\nQuedará registrado públicamente junto al sorteo.`,
+    { title: '➕ Equipo después del sorteo', ok: 'Aprobar e inscribir' });
+  return ok ? { group, seed } : null;
+}
+/** Agrega el equipo al grupo y crea sus partidos (rules.js: lateSchedule). Devuelve { added, moved }. */
+function lateAddTeam(c, teamId, name, group, seed) {
+  // Si mientras se confirmaba se generó la fase final o se anuló el sorteo, el equipo queda solo inscrito
+  if (c.stage !== 'fase1' || c.matches.some((m) => m.phase === 'ko') || !(c.groups || []).length) return null;
+  const g = c.groups.find((x) => x.name === group) || c.groups[0];
+  if (!g.teams.includes(teamId)) g.teams.push(teamId);
+  let added = 0, moved = 0;
+  if (c.config.format !== 'manual') {
+    const plan = Rules.lateSchedule(c, teamId, g.name, legsOf(c.config), seed);
+    if (plan) {
+      for (const mv of plan.moves) { const m = c.matches.find((x) => x.id === mv.id); if (m) { m.round = mv.round; moved++; } }
+      const phase = c.config.format === 'liga' ? 'liga' : 'grupo';
+      for (const a of plan.add) c.matches.push(mkMatch({ phase, group: g.name, round: a.round, leg: legsOf(c.config) === 2 ? a.leg : undefined, home: a.home, away: a.away, duration: c.config.duration }));
+      added = plan.add.length;
+      // Fase 1 ordenada por jornada (la fase final, si la hubiera, al final)
+      const p1 = c.matches.filter((m) => m.phase !== 'ko').sort((a, b) => (a.round || 1) - (b.round || 1));
+      c.matches = p1.concat(c.matches.filter((m) => m.phase === 'ko'));
+    }
+  }
+  c.lateAdds = (c.lateAdds || []).concat({ team: teamId, name, group: g.name, at: Date.now(), by: auth ? auth.user : 'local', added, seed });
+  return { added, moved };
+}
+
 async function inscApprove(id) {
   const r = (inscList || []).find((x) => x.id === id);
-  const c = regCat(r);
+  let c = regCat(r);
   if (!r || !c) return toast('La categoría de esta inscripción ya no existe');
   let team = r.teamId ? c.teams.find((t) => t.id === r.teamId) : null;
-  if (!team && c.stage !== 'inscripcion') return toast(`El sorteo de ${c.name} ya se realizó: no se pueden agregar equipos nuevos`);
   const dup = c.teams.find((t) => t !== team && norm(t.name) === norm(r.name));
   if (dup) return toast(`Ya existe el equipo "${dup.name}" en ${c.name}`);
   const warns = regWarns(r), hard = warns.filter((w) => w.hard);
   if (hard.length) return toast(`⛔ ${hard[0].name}: ${hard[0].msg}`);
   if (warns.length && !(await ask(warns.map((w) => `• ${w.name}: ${w.msg}`).join('\n') + '\n\n¿Ya verificó que son personas distintas?', { title: '⚠️ Posibles nombres repetidos', ok: 'Sí, verificado' }))) return;
-  const ok = await ask(team ? `Se actualizará ${r.name} en ${c.name} con ${r.players.length} jugadores.` : `${r.name} quedará inscrito en ${c.name} con ${r.players.length} jugadores y aparecerá en la lista pública de equipos.`, { title: '✅ Aprobar', ok: 'Aprobar' });
+  // Equipo que llega después del sorteo: entra a un grupo y se crean sus partidos (lo jugado no cambia)
+  let late = null;
+  if (!team && c.stage !== 'inscripcion') {
+    late = await lateAddAsk(c, r.name);
+    if (!late) return;
+  }
+  const ok = late || await ask(team ? `Se actualizará ${r.name} en ${c.name} con ${r.players.length} jugadores.` : `${r.name} quedará inscrito en ${c.name} con ${r.players.length} jugadores y aparecerá en la lista pública de equipos.`, { title: '✅ Aprobar', ok: 'Aprobar' });
   if (!ok) return;
   const teamId = team ? team.id : uid();
   try {
@@ -3734,6 +3823,8 @@ async function inscApprove(id) {
     if (status === 401) return sessionExpired();
     if (status !== 200) return toast(j.error || 'No se pudo aprobar');
     const reg = j.reg;
+    // Mientras se confirmaba pudieron llegar datos nuevos del servidor (S.torneos se reemplaza): usar la categoría actual
+    c = regCat(r) || c;
     team = c.teams.find((t) => t.id === teamId);
     const starters = Math.min(S.torneos[reg.tor].config.starters || 5, inscOf(c).max);
     const prevSub = new Map(team ? team.players.map((p) => [norm(p.name), p.sub]) : []);
@@ -3743,9 +3834,12 @@ async function inscApprove(id) {
     assignPlayerIds(teamId, players, team ? team.players : [], c);
     if (team) Object.assign(team, { name: reg.name, players, crest: reg.crest, colors: reg.colors, insc: reg.id });
     else c.teams.push({ id: teamId, name: reg.name, players, paid: 0, crest: reg.crest, colors: reg.colors, insc: reg.id, createdAt: Date.now() });
+    const lateRes = !team && late ? lateAddTeam(c, teamId, reg.name, late.group, late.seed) : null;
     replaceReg(reg);
     save(); render();
-    toast(team ? `✅ Cambios de ${reg.name} aprobados` : `✅ ${reg.name} inscrito en ${c.name}`);
+    toast(team ? `✅ Cambios de ${reg.name} aprobados`
+      : lateRes ? `✅ ${reg.name} inscrito en ${late.group ? 'el grupo ' + late.group : c.name}${lateRes.added ? ` con ${lateRes.added} partidos nuevos (sin fecha)` : ''}`
+      : `✅ ${reg.name} inscrito en ${c.name}`);
   } catch (e) { toast('Sin conexión'); }
 }
 
@@ -4159,7 +4253,7 @@ const actions = {
     askWord(msg, { title: '⚠️ Anular sorteo oficial', ok: 'Anular sorteo' }).then((ok) => {
     if (!ok) return toast('No se anuló el sorteo');
     if (t.drawInfo) t.drawLog = [...(t.drawLog || []), { type: 'draw', at: t.drawInfo.at, by: t.drawInfo.by, annulledAt: Date.now(), annulledBy: auth ? auth.user : 'local' }];
-    t.matches = []; t.groups = []; t.stage = 'inscripcion'; t.drawInfo = null; t.finalInfo = null; t.tieOverride = {}; t.manualClosed = false;
+    t.matches = []; t.groups = []; t.stage = 'inscripcion'; t.drawInfo = null; t.finalInfo = null; t.tieOverride = {}; t.manualClosed = false; t.lateAdds = [];
     save(); render(); toast('Sorteo anulado');
     });
   },

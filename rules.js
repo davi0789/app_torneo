@@ -342,7 +342,113 @@
     }
   }
 
+  /**
+   * Equipo que llega después del sorteo: calendario de sus partidos en el grupo gName.
+   * - Nunca se mueven los partidos jugados, en juego o con fecha u hora.
+   * - Los demás partidos del grupo se quedan en su jornada; solo se cambia de jornada el MÍNIMO de partidos sin fecha
+   *   que haga falta para que nadie juegue dos veces en la misma jornada (se prueba con 0, luego 1, 2…).
+   * - Los partidos del equipo nuevo se SORTEAN: el orden de los rivales y la jornada de cada partido salen al azar
+   *   (seed = número del sorteo: con el mismo número y los mismos datos sale el mismo resultado).
+   * - La 2ª vuelta repite los cruces del equipo nuevo con local y visitante invertidos (en la jornada espejo, si se puede).
+   * Devuelve { add: [{home, away, leg, round}], moves: [{id, round}], shift } (shift = jornadas que se corre la 2ª vuelta).
+   */
+  function lateSchedule(t, teamId, gName, legs, seed) {
+    let st = (Number(seed) >>> 0) || (Math.random() * 4294967296) >>> 0;
+    const rng = () => { st = (st + 0x6D2B79F5) >>> 0; let z = st; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; };
+    const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+    const g = (t.groups || []).find((x) => x.name === gName);
+    if (!g) return null;
+    const others = shuffle(g.teams.filter((x) => x !== teamId));
+    const p1 = (t.matches || []).filter((m) => m.phase !== 'ko');
+    const legOf = (m) => (legs === 2 ? m.leg || 1 : 1);
+    const fixed = (m) => (m.status || 'pend') !== 'pend' || !!m.date || !!m.time;
+    const roundsOf = (L) => p1.filter((m) => legOf(m) === L).map((m) => m.round || 1);
+    const r1 = roundsOf(1);
+    const range = { 1: [r1.length ? Math.min(...r1) : 1, r1.length ? Math.max(...r1) : 1] };
+    if (legs === 2) { const r2 = roundsOf(2); range[2] = r2.length ? [Math.min(...r2), Math.max(...r2)] : [range[1][1] + 1, range[1][1] * 2]; }
+    const out = { add: [], moves: [], shift: 0 };
+    const done2 = new Set(); // partidos de la 2ª vuelta de este grupo ya ubicados (no se vuelven a correr)
+    const placed = new Map(); // par de equipos -> jornada en la 1ª vuelta (para repetir el orden en la 2ª)
+    const pairKey = (a, b) => [a, b].sort().join('|');
+
+    for (let L = 1; L <= legs; L++) {
+      let [lo, hi] = range[L];
+      if (L === 2) { lo += out.shift; hi += out.shift; }
+      const inLeg = p1.filter((m) => m.group === gName && legOf(m) === L);
+      const busy = new Map();
+      const take = (r, a, b) => { if (!busy.has(r)) busy.set(r, new Set()); busy.get(r).add(a).add(b); };
+      const free = (r, a, b) => !busy.has(r) || (!busy.get(r).has(a) && !busy.get(r).has(b));
+      inLeg.filter(fixed).forEach((m) => { const r = (m.round || 1) + (L === 2 ? out.shift : 0); take(r, m.home, m.away); if (L === 1) placed.set(pairKey(m.home, m.away), r); });
+      const items = inLeg.filter((m) => !fixed(m)).map((m) => ({ id: m.id, home: m.home, away: m.away, pref: (m.round || 1) + (L === 2 ? out.shift : 0) }));
+      const nOld = items.length;
+      others.forEach((o, i) => {
+        if (inLeg.some((m) => pairKey(m.home, m.away) === pairKey(o, teamId))) return;
+        let home = i % 2 ? teamId : o, away = i % 2 ? o : teamId;
+        if (L === 2) { const a1 = out.add.find((x) => x.leg === 1 && pairKey(x.home, x.away) === pairKey(o, teamId)); if (a1) { home = a1.away; away = a1.home; } }
+        // Partido nuevo: jornada al azar (en la 2ª vuelta, primero la jornada espejo de la 1ª)
+        const mirror = L === 2 ? placed.get(pairKey(home, away)) : null;
+        items.push({ home, away, pref: mirror != null ? mirror - range[1][0] + lo : null, order: rng() });
+      });
+      let res = null;
+      for (let extra = 0; extra <= items.length && !res; extra++) {
+        const top = hi + extra;
+        // Ramificación y poda: la primera solución sale rápido (cada partido existente prueba primero su jornada)
+        // y luego se busca otra con MENOS partidos existentes cambiados de jornada. Trabajo limitado (teléfono).
+        const pick = new Array(items.length).fill(null);
+        let steps = 0, off = 0, best = null, bestOff = Infinity;
+        const candsOf = (x, isOld) => {
+          const cands = [];
+          if (x.pref != null && x.pref >= lo && x.pref <= top && free(x.pref, x.home, x.away)) cands.push(x.pref);
+          const rest = [];
+          for (let r = lo; r <= top; r++) if (r !== x.pref && free(r, x.home, x.away)) rest.push(r);
+          if (!isOld) shuffle(rest); // sorteo de la jornada del partido nuevo
+          return cands.concat(rest);
+        };
+        const dfs = (left) => {
+          if (!left) { best = pick.slice(); bestOff = off; return; }
+          if (++steps > 12000 || bestOff === 0) return;
+          // Cota: los partidos existentes que ya no caben en su jornada tendrán que cambiar
+          let must = 0;
+          for (let i = 0; i < nOld; i++) if (pick[i] == null) { const x = items[i]; if (x.pref == null || x.pref < lo || x.pref > top || !free(x.pref, x.home, x.away)) must++; }
+          if (off + must >= bestOff) return;
+          let bi = -1, bc = null;
+          for (let i = 0; i < items.length; i++) {
+            if (pick[i] != null) continue;
+            const cs = candsOf(items[i], i < nOld);
+            if (!cs.length) return;
+            if (!bc || cs.length < bc.length || (cs.length === bc.length && i >= nOld && bi >= nOld && items[i].order < items[bi].order)) { bi = i; bc = cs; }
+          }
+          const x = items[bi];
+          for (const r of bc) {
+            const moved = bi < nOld && r !== x.pref;
+            if (moved && off + 1 >= bestOff) continue;
+            take(r, x.home, x.away); pick[bi] = r; if (moved) off++;
+            dfs(left - 1);
+            busy.get(r).delete(x.home); busy.get(r).delete(x.away); pick[bi] = null; if (moved) off--;
+            if (bestOff === 0 || steps > 12000) return;
+          }
+        };
+        dfs(items.length);
+        if (best) res = { pick: best, extra };
+      }
+      if (!res) return null;
+      if (L === 1 && legs === 2) out.shift = res.extra;
+      items.forEach((x, i) => {
+        const r = res.pick[i];
+        if (L === 1) placed.set(pairKey(x.home, x.away), r);
+        if (x.id) { const m = p1.find((y) => y.id === x.id); if (L === 2) done2.add(x.id); if ((m.round || 1) !== r) out.moves.push({ id: x.id, round: r }); }
+        else out.add.push({ home: x.home, away: x.away, leg: L, round: r });
+      });
+    }
+    // Si la 1ª vuelta necesitó jornadas extra, la 2ª vuelta de todos los grupos se corre (lo ya movido aquí ya lo incluye)
+    if (out.shift) {
+      for (const m of p1) if (legOf(m) === 2 && !done2.has(m.id)) out.moves.push({ id: m.id, round: (m.round || 1) + out.shift });
+    }
+    return out;
+  }
+
   const api = {
+    lateSchedule,
     TZ, norm, nameWords, similarNames, playerRole, validPersonName, teamOf, tname, playerOf, evKey, evName, mById, hash36, pidFor, ensurePlayerIds, pidByName, newPlayerId, normalizeCat, stable,
     SANC_DEF, sancRules, sancN, sancText, cardSanction, teamMatches, sanctionList, playedBetween, sancReason, suspendedIn,
     matchRules, schedAt, presentOf, legPts, seriesPts, seriesTied, needsExtra, needsPens,
