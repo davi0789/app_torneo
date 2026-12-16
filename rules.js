@@ -150,11 +150,20 @@
     if (y >= 2) return { why: 'Doble amarilla', n: sancN(R.y2) };
     return { why: '', n: 0 };
   }
-  /** Partidos de un equipo en orden de juego (calendario si todos tienen fecha; si no, orden de las jornadas). */
+  /**
+   * Partidos de un equipo en orden de juego. Si todos tienen fecha, manda el calendario. Si no (jornadas que se
+   * juegan por calendario y no en orden, p. ej. femenino), primero lo ya jugado o en juego, después los pendientes
+   * con fecha (por fecha) y al final los que aún no tienen fecha (en orden de jornada). Así una tarjeta en la
+   * jornada 5 jugada primero se cumple en el siguiente partido que se juegue, aunque sea de la jornada 1.
+   */
   function teamMatches(t, teamId) {
     const list = t.matches.map((m, i) => ({ m, i })).filter(({ m }) => m.home === teamId || m.away === teamId);
-    if (list.length && list.every(({ m }) => m.date)) list.sort((a, b) => (a.m.date + (a.m.time || '')).localeCompare(b.m.date + (b.m.time || '')) || a.i - b.i);
-    return list.map((x) => x.m);
+    const byDate = (a, b) => (a.m.date + (a.m.time || '')).localeCompare(b.m.date + (b.m.time || '')) || a.i - b.i;
+    if (list.length && list.every(({ m }) => m.date)) return list.sort(byDate).map((x) => x.m);
+    const played = list.filter(({ m }) => m.status === 'done' || m.status === 'live');
+    if (played.every(({ m }) => m.date)) played.sort(byDate);
+    const pend = list.filter(({ m }) => m.status !== 'done' && m.status !== 'live');
+    return [...played, ...pend.filter(({ m }) => m.date).sort(byDate), ...pend.filter(({ m }) => !m.date)].map((x) => x.m);
   }
   /**
    * Todas las sanciones de los jugadores de un equipo, en orden de juego: por tarjetas (con el ajuste del comité
