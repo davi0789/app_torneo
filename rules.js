@@ -227,6 +227,7 @@
     // extraAll = 1: tiempo extra en todas las series; 0: solo en la clasificación (reglamento 26/27)
     const r = Object.assign({ halves: 1, breakMin: 5, waitMin: 15, minStart: 3, whiteMin: 2, woGoals: 2, extraMin: 5, extraAll: 0 }, (c && c.match) || {});
     r.duration = c && c.duration;
+    if (c && c.noRoster) r.minStart = 0; // sin lista de jugadores (torneo relámpago): se inicia sin presentación
     return r;
   }
   /** Hora programada en milisegundos, en la hora de El Salvador (igual en el teléfono y en el servidor). */

@@ -222,6 +222,8 @@ const isRef = () => sync.mode !== 'local' && !!(auth && auth.token && auth.role 
 const myTor = () => (sync.mode !== 'local' && auth && auth.token && auth.role !== 'arbitro' && auth.tor) || '';
 /** Organizador general: todos los torneos, usuarios, historial, visitas y reinicio. */
 const isFullAdmin = () => isAdmin() && !myTor();
+/** Categoría sin lista de jugadores (torneo relámpago): equipos y marcadores; sin presentación, tarjetas ni goleadores. */
+const noRoster = (c = T()) => !!(c && c.config && c.config.noRoster);
 const isMyMatch = (m) => !!(m && isRef() && m.ref === auth.user);
 /** ¿Puede anotar en este partido? Organizador siempre; árbitro solo en su partido y mientras no esté finalizado. */
 const canEditMatch = (m) => !!m && (isAdmin() || (isMyMatch(m) && m.status !== 'done'));
@@ -963,7 +965,7 @@ function viewInicio() {
   let h = `<section class="hero">
     <div class="hero-chips"><span class="hero-chip solid">${esc(catName(S.cat))}</span><span class="hero-chip">${esc(phaseText())}</span></div>
     <h1>${esc(tor.name)}</h1>
-    <p>${tor.org ? `Organiza: <b>${esc(tor.org)}</b> · ` : ''}${t.teams.length} equipos · de ${teamSize().min} a ${teamSize().max} jugadores por equipo</p>
+    <p>${tor.org ? `Organiza: <b>${esc(tor.org)}</b> · ` : ''}${t.teams.length} equipos${noRoster() ? '' : ` · de ${teamSize().min} a ${teamSize().max} jugadores por equipo`}</p>
     ${tor.contact ? `<p style="margin-top:2px">📞 Contacto: ${esc(tor.contact)}</p>` : ''}
     <div class="hero-stats">
       <div><b>${t.teams.length}</b><span>Equipos</span></div>
@@ -1142,7 +1144,7 @@ function viewEquipos() {
   h += playerSearchHTML();
   if (sync.mode !== 'local') setTimeout(loadInsc, 0);
   if (!t.teams.length) {
-    h += `<div class="empty">Aún no hay equipos inscritos.<br><small>Cuota de inscripción: ${money(c.fee)} · de ${teamSize().min} a ${teamSize().max} jugadores por equipo</small></div>`;
+    h += `<div class="empty">Aún no hay equipos inscritos.<br><small>Cuota de inscripción: ${money(c.fee)}${noRoster() ? '' : ` · de ${teamSize().min} a ${teamSize().max} jugadores por equipo`}</small></div>`;
   }
   for (const tm of t.teams) {
     const owes = num(c.fee) - num(tm.paid);
@@ -1844,6 +1846,7 @@ function viewAjustes() {
       <label class="fl">Cuota de inscripción<input type="number" inputmode="decimal" min="0" data-cfg="fee" value="${c.fee}"></label>
       <label class="fl">${matchRules(c).halves > 1 ? 'Minutos por tiempo' : 'Minutos por partido'}<input type="number" inputmode="numeric" min="1" data-cfg="duration" value="${c.duration}"></label>
     </div>
+    <label class="opt ${c.noRoster ? 'on' : ''}" style="margin-top:10px"><input type="checkbox" data-cfgflag="noRoster" ${c.noRoster ? 'checked' : ''}><div><b>Sin lista de jugadores (torneo relámpago)</b><span>${c.noRoster ? 'Los equipos se inscriben solo con su nombre. En el partido no hay presentación ni mínimo para iniciar; ⚽ Gol suma directo al marcador. No hay tarjetas, suspensiones ni goleadores.' : 'Actívelo si no se van a inscribir jugadores: solo equipos y marcadores.'}</span></div></label>
     <small>Estos ajustes son solo para la categoría ${catName(S.cat)}.</small>
   </div>
   ${matchRulesCard(c)}
@@ -2093,13 +2096,16 @@ function teamFormHTML(id) {
   <div class="mb">
     <label class="fl">Nombre del equipo<input id="f-name" maxlength="40" placeholder="Ej: Los Tigres" value="${esc(tm ? tm.name : '')}"></label>
     ${crestEditorHTML(tm ? tm.name : '')}
-    <div class="fl">Integrantes <small id="f-count"></small></div>
+    ${noRoster(t) ? '<p class="muted" style="font-size:14px">Categoría sin lista de jugadores: el equipo se inscribe solo con su nombre.</p><div id="f-players"></div>' : `<div class="fl">Integrantes <small id="f-count"></small></div>
     <div id="f-players">
-      <div class="psec">Titulares <small>(${g.starters})</small></div>`;
-  for (let i = 0; i < nTit; i++) h += row(tit[i] || {}, false, i < g.min);
-  if (nSup > 0) h += `<div class="psec">Suplentes <small>(${g.subs})</small></div>`;
-  for (let i = 0; i < nSup; i++) h += row(sup[i] || {}, true, nTit + i < g.min);
-  h += `</div>
+      <div class="psec">Titulares <small>(${g.starters})</small></div>`}`;
+  if (!noRoster(t)) {
+    for (let i = 0; i < nTit; i++) h += row(tit[i] || {}, false, i < g.min);
+    if (nSup > 0) h += `<div class="psec">Suplentes <small>(${g.subs})</small></div>`;
+    for (let i = 0; i < nSup; i++) h += row(sup[i] || {}, true, nTit + i < g.min);
+    h += '</div>';
+  }
+  h += `
     <label class="fl">Monto de inscripción pagado ${num(c.fee) > 0 ? `<small>(cuota ${money(c.fee)})</small>` : ''}
       <input id="f-paid" type="number" inputmode="decimal" min="0" placeholder="0" value="${esc(tm ? tm.paid : '')}"></label>
   </div>
@@ -2207,7 +2213,7 @@ async function saveTeam() {
     const cap = row.querySelector('.pl-cap');
     if (pn) players.push({ name: pn, num: nb, sub: row.dataset.sub === '1', rowPid: row.dataset.pid || '', ...(cap && cap.checked ? { cap: true } : {}) });
   });
-  if (players.length < g.min) return toast(`En ${catName(S.cat)} se requieren al menos ${g.min} jugadores (hay ${players.length})`);
+  if (!noRoster(t) && players.length < g.min) return toast(`En ${catName(S.cat)} se requieren al menos ${g.min} jugadores (hay ${players.length})`);
   if (players.length > g.max) return toast(`En ${catName(S.cat)} el máximo es de ${g.max} jugadores (hay ${players.length})`);
   const paid = num($('#f-paid').value);
   const crest = modal.crest || null;
@@ -2448,6 +2454,7 @@ function refPickHTML(m, adm) {
   return m.ref ? `<p class="muted" style="text-align:center;margin:0 0 8px">🧑‍⚖️ Árbitro: <b>${esc(m.ref)}</b>${isMyMatch(m) ? ' (usted)' : ''}</p>` : '';
 }
 function lineupHTML(m, edit) {
+  if (noRoster()) return '';
   const R = matchRules(), adm = canEditMatch(m);
   if (!adm && !m.present) return '';
   const hh = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
@@ -2506,23 +2513,23 @@ function matchHelpHTML(m) {
   let step;
   if (m.status === 'pend') {
     const short = [m.home, m.away].filter((tid) => cnt(tid) < R.minStart);
-    step = short.length
+    step = short.length && !noRoster()
       ? `<b>Paso 1 · Presentación:</b> abajo, toque el nombre de cada jugador que llegó (queda en color). Mínimo <b>${R.minStart}</b> por equipo. Falta en: ${short.map((x) => esc(tname(x))).join(' y ')}.`
-      : `<b>Paso 2 · Iniciar:</b> cuando el árbitro pite, toque <b>▶ Iniciar partido</b> (en el reloj). El reloj empieza a contar.`;
+      : `<b>${noRoster() ? '' : 'Paso 2 · '}Iniciar:</b> cuando el árbitro pite, toque <b>▶ Iniciar partido</b> (en el reloj). El reloj empieza a contar.`;
   } else if (inBreak(m)) step = `<b>Descanso (${m.breakMin || 5} min).</b> Cuando los equipos vuelvan a la cancha, toque <b>▶ Iniciar 2º tiempo</b>.`;
   else if ((m.shoot || []).length || (m.etDone && needsPens(m))) step = `<b>Penales:</b> por cada tiro toque <b>✅ Anotó</b> o <b>❌ Falló</b> en el equipo que tiró. Al final toque <b>✅ Finalizar partido</b>.`;
   else if (inExtra(m)) step = `<b>Tiempo extra.</b> Anote goles igual que siempre. Al terminar el 1º toque <b>▶ 2º tiempo extra</b>; al terminar el 2º, <b>🏁 Terminar tiempo extra</b>.`;
-  else if (two && periodOf(m) === 1) step = `<b>1er tiempo en juego.</b> Gol: toque <b>⚽ Gol</b> debajo del equipo que anotó y luego el nombre del jugador. Al cumplirse los ${m.duration} minutos (el teléfono vibra), toque <b>☕ Fin del 1er tiempo</b>.`;
-  else step = `<b>${two ? '2º tiempo' : 'Partido'} en juego.</b> Gol: toque <b>⚽ Gol</b> debajo del equipo y luego el jugador. Cuando el árbitro pite el final, toque <b>✅ Finalizar partido</b> (abajo de todo) y confirme el marcador.`;
+  else if (two && periodOf(m) === 1) step = `<b>1er tiempo en juego.</b> Gol: toque <b>⚽ Gol</b> debajo del equipo que anotó${noRoster() ? ' (suma directo)' : ' y luego el nombre del jugador'}. Al cumplirse los ${m.duration} minutos (el teléfono vibra), toque <b>☕ Fin del 1er tiempo</b>.`;
+  else step = `<b>${two ? '2º tiempo' : 'Partido'} en juego.</b> Gol: toque <b>⚽ Gol</b> debajo del equipo${noRoster() ? ' (suma directo)' : ' y luego el jugador'}. Cuando el árbitro pite el final, toque <b>✅ Finalizar partido</b> (abajo de todo) y confirme el marcador.`;
   const open = modal && modal.help;
   return `<div class="note nextstep">👉 ${step}
     <div><button class="link" data-a="helpToggle">${open ? '▲ Ocultar la guía' : '📖 Ver la guía completa'}</button></div>
     ${open ? `<ol class="guide">
-      <li><b>Presentación:</b> toque a cada jugador que llegó (mínimo ${R.minStart} por equipo). ⛔ = suspendido, no puede jugar. Los que lleguen tarde se pueden marcar después.</li>
+      ${noRoster() ? '' : `<li><b>Presentación:</b> toque a cada jugador que llegó (mínimo ${R.minStart} por equipo). ⛔ = suspendido, no puede jugar. Los que lleguen tarde se pueden marcar después.</li>`}
       <li><b>Iniciar:</b> ▶ Iniciar partido. Si un equipo no llega, pasados ${R.waitMin} minutos de la hora programada se habilita <b>🚫 Equipo no se presentó (W.O.)</b>: gana el otro ${R.woGoals}-0.</li>
-      <li><b>Gol:</b> ⚽ Gol debajo del equipo que anotó → toque al jugador. Arriba puede elegir 🎯 Gol de penal o ❌ Penal fallado. "Autogol de…" si lo metió un rival en su propia portería. Revise que aparezca en la lista con el nombre correcto.</li>
+      ${noRoster() ? '<li><b>Gol:</b> ⚽ Gol debajo del equipo que anotó: suma directo al marcador.</li>' : `<li><b>Gol:</b> ⚽ Gol debajo del equipo que anotó → toque al jugador. Arriba puede elegir 🎯 Gol de penal o ❌ Penal fallado. "Autogol de…" si lo metió un rival en su propia portería. Revise que aparezca en la lista con el nombre correcto.</li>`}
       <li><b>Gol equivocado:</b> toque ✕ junto a ese gol en la lista (o − debajo del equipo para quitar el último). Siempre pide confirmar.</li>
-      <li><b>Tarjetas:</b> elija equipo y jugador en las listas, luego el color. 🟨 dos amarillas = expulsado automáticamente. ⬜ Blanca = ${R.whiteMin} minutos fuera; la app cuenta el tiempo y avisa cuando puede volver. Cada tarjeta pide confirmar el nombre.</li>
+      ${noRoster() ? '' : `<li><b>Tarjetas:</b> elija equipo y jugador en las listas, luego el color. 🟨 dos amarillas = expulsado automáticamente. ⬜ Blanca = ${R.whiteMin} minutos fuera; la app cuenta el tiempo y avisa cuando puede volver. Cada tarjeta pide confirmar el nombre.</li>`}
       <li><b>Reloj:</b> ⏸ Pausar si se detiene el juego. +1' +2'… para el tiempo agregado.${two ? ` Al minuto ${m.duration}: ☕ Fin del 1er tiempo → descanso de ${R.breakMin} min → ▶ Iniciar 2º tiempo.` : ''}</li>
       <li><b>Final:</b> ✅ Finalizar partido y confirme el marcador. Después ya no se puede cambiar (solo un organizador).</li>
       <li><b>Señal:</b> arriba dice si todo está ✅ guardado. Sin señal, lo anotado queda en el teléfono y se envía solo al volver: no cierre sesión.</li>
@@ -2669,7 +2676,7 @@ function matchHTML(m) {
   }
 
   // Tarjetas
-  if (ready && (adm || edit || m.cards.length)) { // el árbitro del partido también ve el formulario (antes solo con tarjetas ya puestas)
+  if (ready && !noRoster() && (adm || edit || m.cards.length)) { // el árbitro del partido también ve el formulario (antes solo con tarjetas ya puestas)
     h += `<h3>Tarjetas</h3>`;
     if (edit) {
       const selTeam = modal && modal.cardTeam && [m.home, m.away].includes(modal.cardTeam) ? modal.cardTeam : m.home;
@@ -3321,7 +3328,7 @@ const INSC_DEF = { open: false, from: 0, until: 0, changesUntil: 0, changesLeg1:
 /** local = solo jugadores del municipio. Por defecto todas las categorías menos Femenino (jugadoras libres). */
 /** Reglamento 26/27: todos deben pertenecer o vivir permanentemente en Perquín (todas las categorías). */
 const localDefault = () => true;
-const inscOf = (c = T()) => Object.assign({}, INSC_DEF, { local: localDefault(c) }, (c && c.config && c.config.insc) || {});
+const inscOf = (c = T()) => Object.assign({}, INSC_DEF, { local: localDefault(c) }, (c && c.config && c.config.insc) || {}, noRoster(c) ? { open: false } : {});
 /** Tamaño de equipo de una categoría (única regla: la de la inscripción). Titulares en cancha no puede pasar del máximo. */
 function teamSize(c = T()) {
   const i = inscOf(c);
@@ -4328,8 +4335,10 @@ const actions = {
   goalPick: (d) => {
     if (!modal) return;
     const m = editMatch(); if (!m) return;
-    if (m.status === 'pend') return toast('Primero haga la presentación de jugadores e inicie el partido');
-    modal.goalPick = d.s; modal.goalMode = 'g'; renderModal();
+    if (m.status === 'pend') return toast(noRoster() ? 'Primero inicie el partido' : 'Primero haga la presentación de jugadores e inicie el partido');
+    modal.goalPick = d.s; modal.goalMode = 'g';
+    if (noRoster()) return actions.scorer({ i: '-1' }); // sin lista: el gol suma directo, sin elegir jugador
+    renderModal();
   },
   helpToggle: () => { if (modal) { modal.help = !modal.help; renderModal(); } },
   goalCancel: () => { if (modal) { modal.goalPick = null; modal.goalMode = null; renderModal(); } },
@@ -4447,8 +4456,8 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
       const cnt = (tid) => (presentOf(m, tid) || []).length;
       const short = [m.home, m.away].filter((tid) => cnt(tid) < R.minStart);
       if (short.length) return toast(`Para iniciar se necesitan al menos ${R.minStart} jugadores presentes. Falta en: ${short.map(tname).join(' y ')}`);
-      const few = [m.home, m.away].filter((tid) => cnt(tid) < st);
-      const ok = await ask(`${tname(m.home)}: ${cnt(m.home)} presentes\n${tname(m.away)}: ${cnt(m.away)} presentes${few.length ? `\n\nQueda constancia: ${few.map((tid) => `${tname(tid)} inicia con ${cnt(tid)} integrantes`).join('; ')}.` : ''}${R.halves > 1 ? `\n\n2 tiempos de ${m.duration} min, descanso de ${R.breakMin} min.` : ''}`, { title: '▶ Iniciar partido', ok: 'Iniciar' });
+      const few = noRoster() ? [] : [m.home, m.away].filter((tid) => cnt(tid) < st);
+      const ok = noRoster() ? await ask(`${tname(m.home)} vs ${tname(m.away)}${R.halves > 1 ? `\n\n2 tiempos de ${m.duration} min, descanso de ${R.breakMin} min.` : `\n\n${m.duration} minutos.`}`, { title: '▶ Iniciar partido', ok: 'Iniciar' }) : await ask(`${tname(m.home)}: ${cnt(m.home)} presentes\n${tname(m.away)}: ${cnt(m.away)} presentes${few.length ? `\n\nQueda constancia: ${few.map((tid) => `${tname(tid)} inicia con ${cnt(tid)} integrantes`).join('; ')}.` : ''}${R.halves > 1 ? `\n\n2 tiempos de ${m.duration} min, descanso de ${R.breakMin} min.` : ''}`, { title: '▶ Iniciar partido', ok: 'Iniciar' });
       if (!ok) return;
       m = sameMatch(m);
       if (!m || m.status !== 'pend') return;
@@ -4514,7 +4523,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     let goals = [];
     if (who !== 'both') {
       const win = who === m.home ? m.away : m.home;
-      const pick = await pickDesignee(win, R.woGoals);
+      const pick = noRoster() ? '' : await pickDesignee(win, R.woGoals);
       if (pick === null) return;
       m = sameMatch(m); if (!m || m.status !== 'pend') return;
       goals = forfeitGoals(win, pick, R.woGoals);
@@ -5054,6 +5063,15 @@ document.addEventListener('change', (e) => {
     const file = el.files[0];
     el.value = ''; // así se puede volver a elegir el mismo archivo (si no, el navegador no avisa del cambio)
     crestFromFile(file).then((img) => { modal.crest = { img }; updateCrestUI(); }).catch(() => toast('No se pudo leer la imagen'));
+    return;
+  }
+  if (el.dataset.cfgflag) {
+    if (!isAdmin()) return;
+    const c = T().config, k = el.dataset.cfgflag;
+    if (k !== 'noRoster') return;
+    if (el.checked) c[k] = true; else delete c[k];
+    save(); render();
+    toast(el.checked ? '✅ Sin lista de jugadores: equipos y marcadores' : 'Con lista de jugadores');
     return;
   }
   if (el.dataset.cfg) {
