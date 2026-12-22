@@ -169,8 +169,15 @@ function normalizeData(d) {
   }
   return Object.keys(d.torneos).length ? d : null;
 }
-/** Torneo que se muestra por defecto: el más reciente. */
-const latestTorneo = (d) => Object.keys(d.torneos).sort((a, b) => (d.torneos[b].createdAt || 0) - (d.torneos[a].createdAt || 0))[0];
+/**
+ * Torneo que se muestra por defecto (un teléfono que entra por primera vez): el principal, el primero que se creó.
+ * Un torneo agregado después (p. ej. San Fernando) se abre con su propio enlace: ?torneo=<id> (torneoUrl).
+ */
+const latestTorneo = (d) => Object.keys(d.torneos).sort((a, b) => (d.torneos[a].createdAt || 0) - (d.torneos[b].createdAt || 0))[0];
+/** Torneo pedido en el enlace (?torneo=<id>): se abre una vez al cargar; después la persona puede cambiar. */
+let WANT_TOR = new URLSearchParams(location.search).get('torneo') || '';
+/** Enlace público de un torneo: el principal con la dirección de siempre; los demás con ?torneo=<id>. */
+const torneoUrl = (id) => location.origin + '/' + (id && id !== latestTorneo(S) ? '?torneo=' + encodeURIComponent(id) : '');
 function fixSelection(d) {
   if (!d.torneos[d.tor]) d.tor = latestTorneo(d);
   const cats = d.torneos[d.tor].cats;
@@ -792,6 +799,8 @@ function render() {
   sync.pendingRender = false;
   const adm = isAdmin();
   fixSelection(S);
+  // Enlace de un torneo (?torneo=<id>): cuando ya llegaron los datos con ese torneo, se abre una sola vez
+  if (WANT_TOR && S.torneos[WANT_TOR]) { if (S.tor !== WANT_TOR) { S.tor = WANT_TOR; S.cat = Object.keys(S.torneos[WANT_TOR].cats)[0]; saveLocal(); } WANT_TOR = ''; }
   // Organizador de un solo torneo: siempre en su torneo
   const mt = myTor();
   if (mt && S.torneos[mt] && S.tor !== mt) { S.tor = mt; S.cat = Object.keys(S.torneos[mt].cats)[0]; }
@@ -1665,6 +1674,7 @@ function torneoCard() {
     </select></label>
     <p class="muted" style="font-size:14px;margin:6px 0 0">La automática solo funciona con un partido en vivo (o a punto de empezar) y con la app abierta en pantalla. Cada consulta de cada teléfono cuenta como una visita a Vercel, aunque solo traiga el marcador (plan gratuito: ~1 millón al mes; se revisa en Vercel → Usage). Con 500 personas mirando 4 horas al día: cada 15 s ≈ 14 millones al mes, cada minuto ≈ 3,6 millones, cada 5 minutos ≈ 720 mil. Si el uso va alto, cambie a un intervalo más largo aquí mismo, sin publicar nada. El reloj del partido corre solo en todos los teléfonos con la hora del servidor.</p>
     <p class="muted" style="font-size:14px;margin:8px 0 0">El mínimo y el máximo de jugadores por equipo se configuran en cada categoría, en <b>Inscripción en línea</b> (${esc(catName(S.cat))}: de ${teamSize().min} a ${teamSize().max}). Los demás inscritos aparecen como suplentes.</p>
+    ${others > 1 ? `<p class="muted" style="font-size:14px;margin:8px 0 0">🔗 Enlace para el público de este torneo: <b style="word-break:break-all">${esc(torneoUrl(S.tor))}</b>${S.tor === latestTorneo(S) ? ' (torneo principal: es el que abre quien entra sin enlace)' : ''}. Se comparte con el botón Compartir de arriba.</p>` : ''}
     ${myTor() ? '' : `<div class="row" style="margin-top:12px">
       <button class="btn ghost sm" data-a="openTorneos">🔁 ${others > 1 ? 'Cambiar de torneo (' + others + ')' : 'Torneos'}</button>
       <button class="btn ghost sm" data-a="newTorneo">＋ Nuevo torneo</button>
@@ -4859,7 +4869,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     try { localStorage.setItem('torneo-theme', next); } catch (e) { /* nada */ }
   },
   share: async () => {
-    const url = location.origin + '/';
+    const url = torneoUrl(S.tor);
     const text = TOR().name + ' · resultados, calendario y tabla en vivo';
     try {
       if (navigator.share) await navigator.share({ title: TOR().name, text, url });
