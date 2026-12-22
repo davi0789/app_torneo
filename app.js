@@ -177,6 +177,8 @@ const latestTorneo = (d) => Object.keys(d.torneos).sort((a, b) => (d.torneos[a].
 /** Torneo pedido en el enlace (?torneo=<id>): se abre una vez al cargar; después la persona puede cambiar. */
 let WANT_TOR = new URLSearchParams(location.search).get('torneo') || '';
 /** Enlace público de un torneo: el principal con la dirección de siempre; los demás con ?torneo=<id>. */
+/** Reglamento y acuerdos del comité de Perquín: solo en esa instalación y en su torneo principal (no en otro torneo agregado, p. ej. fútbol 11). */
+const perquinRules = () => !!BRAND.regPerquin && S.tor === latestTorneo(S);
 const torneoUrl = (id) => location.origin + '/' + (id && id !== latestTorneo(S) ? '?torneo=' + encodeURIComponent(id) : '');
 function fixSelection(d) {
   if (!d.torneos[d.tor]) d.tor = latestTorneo(d);
@@ -1696,7 +1698,7 @@ function categoriesCard() {
         <button class="btn ghost sm" data-a="renameCat" data-c="${k}" aria-label="Renombrar">✏️</button>
         ${keys.length > 1 ? `<button class="btn danger sm" data-a="delCat" data-c="${k}" aria-label="Eliminar">🗑️</button>` : ''}
       </span></div>`; }).join('')}
-    ${CHAMP_CATS.every(([, n]) => keys.some((k) => CATS_()[k].name === n)) ? '' : '<button class="btn ghost block sm" style="margin-top:10px" data-a="champCats">⚽ Usar categorías del campeonato: Futbolito Femenino, Juvenil y Libre</button>'}
+    ${!perquinRules() || CHAMP_CATS.every(([, n]) => keys.some((k) => CATS_()[k].name === n)) ? '' : '<button class="btn ghost block sm" style="margin-top:10px" data-a="champCats">⚽ Usar categorías del campeonato: Futbolito Femenino, Juvenil y Libre</button>'}
     <form id="catForm" class="row" style="margin-top:10px;flex-wrap:nowrap" autocomplete="off">
       <input id="cat-name" maxlength="24" placeholder="Nueva categoría, ej: Veteranos">
       <button class="btn sm" type="submit" style="flex:none">＋ Agregar</button>
@@ -1715,14 +1717,14 @@ function matchRulesCard(c) {
       <label class="fl">Tiempos${sel('halves', [1, 2], (v) => (v === 1 ? '1 tiempo corrido' : '2 tiempos con descanso'))}</label>
       <label class="fl">Descanso${sel('breakMin', [3, 5, 10, 15], (v) => `${v} minutos`)}</label>
       <label class="fl">Espera después de la hora${sel('waitMin', [0, 5, 10, 15, 20, 30], (v) => (v ? `${v} minutos` : 'Sin espera'))}</label>
-      <label class="fl">Mínimo para iniciar${sel('minStart', [1, 2, 3, 4, 5], (v) => `${v} jugadores`)}</label>
+      <label class="fl">Mínimo para iniciar${sel('minStart', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], (v) => `${v} jugador${v > 1 ? 'es' : ''}`)}</label>
       <label class="fl">Tarjeta blanca${sel('whiteMin', [1, 2, 3, 5], (v) => `${v} minutos fuera`)}</label>
       <label class="fl">W.O. o default${sel('woGoals', [1, 2, 3], (v) => `gana ${v}-0`)}</label>
       <label class="fl">Tiempo extra <small>(serie empatada)</small>${sel('extraMin', [0, 5, 10, 15], (v) => (v ? `2 tiempos de ${v} min` : 'Sin tiempo extra (penales)'))}</label>
       <label class="fl">Tiempo extra en${sel('extraAll', [0, 1], (v) => (v ? 'Todas las series' : 'Solo la clasificación (reglamento)'))}</label>
     </div>
     <small>El partido valida la presentación de jugadores, no deja iniciar con menos del mínimo y solo permite declarar W.O. pasada la espera. Un partido ya iniciado conserva sus tiempos.</small>
-    ${matchAgreed(c) ? '' : `<div class="note warn" style="margin-top:8px">⚠️ Acuerdo del comité: ${MATCH_AGREE.halves} tiempos de ${MATCH_AGREE.duration} minutos, descanso de ${MATCH_AGREE.breakMin}, espera de ${MATCH_AGREE.waitMin}, mínimo ${MATCH_AGREE.minStart} jugadores, blanca ${MATCH_AGREE.whiteMin} minutos, W.O. ${MATCH_AGREE.woGoals}-0.
+    ${matchAgreed(c) || !perquinRules() ? '' : `<div class="note warn" style="margin-top:8px">⚠️ Acuerdo del comité: ${MATCH_AGREE.halves} tiempos de ${MATCH_AGREE.duration} minutos, descanso de ${MATCH_AGREE.breakMin}, espera de ${MATCH_AGREE.waitMin}, mínimo ${MATCH_AGREE.minStart} jugadores, blanca ${MATCH_AGREE.whiteMin} minutos, W.O. ${MATCH_AGREE.woGoals}-0.
       <div style="margin-top:8px"><button class="btn sm" data-a="matchAgree">Aplicar el acuerdo del comité</button></div></div>`}
   </div>`;
 }
@@ -3931,7 +3933,7 @@ function rulesHTML() {
 /** Categorías que no cumplen el reglamento 26/27: de 5 a 8 jugadores y solo jugadores del municipio. */
 const offAgreement = () => Object.entries(CATS_()).filter(([, c]) => { const i = inscOf(c); return i.min !== INSC_DEF.min || i.max !== INSC_DEF.max || !i.local; });
 function inscAgreementNote() {
-  if (!BRAND.regPerquin) return '';
+  if (!perquinRules()) return '';
   const off = offAgreement();
   if (!off.length) return '';
   return `<div class="note warn" style="margin-top:10px">⚠️ Reglamento 26/27: de <b>${INSC_DEF.min} a ${INSC_DEF.max}</b> jugadores por equipo y <b>solo jugadores del municipio</b> en todas las categorías. No lo cumplen: ${off.map(([, c]) => { const i = inscOf(c); return `${esc(c.name)} (${i.min} a ${i.max}${i.local ? '' : ', abierta a otros municipios'})`; }).join(', ')}.
@@ -3970,7 +3972,7 @@ function rulesCard() {
     <p class="muted" style="font-size:14px">Lo ven capitanes, jugadores y público con el botón “Reglamento”. Formato: <b># Título</b>, <b>- punto</b>, <b>1. punto numerado</b>. Se guarda al salir del cuadro.</p>
     <textarea id="t-rules" rows="10" maxlength="20000" placeholder="Escriba o pegue el reglamento…">${esc(rulesText(TOR()))}</textarea>
     <div class="row" style="margin-top:10px">
-      ${BRAND.regPerquin ? '<button class="btn ghost sm" data-a="rulesTemplate">📄 Usar reglamento Perquín 26/27</button>' : ''}
+      ${perquinRules() ? '<button class="btn ghost sm" data-a="rulesTemplate">📄 Usar reglamento Perquín 26/27</button>' : ''}
       <button class="btn ghost sm" data-a="openRules">👁️ Ver</button>
     </div>
   </div>`;
