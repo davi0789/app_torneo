@@ -709,9 +709,9 @@ function doDraw() {
   const n = t.teams.length;
   if (n < 2) return toast('Se necesitan al menos 2 equipos');
   const sz = teamSize(t);
-  const short = t.teams.filter((x) => x.players.length < sz.min);
+  const short = noRoster(t) ? [] : t.teams.filter((x) => x.players.length < sz.min); // sin lista de jugadores: no se exige
   if (short.length) return toast(`Faltan integrantes (mínimo ${sz.min}) en: ${short.map((x) => x.name).join(', ')}`);
-  const over = t.teams.filter((x) => x.players.length > sz.max);
+  const over = noRoster(t) ? [] : t.teams.filter((x) => x.players.length > sz.max);
   if (over.length) return toast(`Pasan del máximo de ${sz.max} jugadores: ${over.map((x) => x.name).join(', ')}`);
   if (c.format === 'grupos' && n < 3) return toast('Para grupos se necesitan al menos 3 equipos');
   if (c.format === 'grupos') {
@@ -1169,7 +1169,7 @@ function viewEquipos() {
   if (t.stage === 'inscripcion') {
     h += `<button class="btn block" data-a="newTeam">＋ Inscribir equipo</button><div style="height:12px"></div>`;
   } else {
-    h += `<div class="note">Sorteo realizado: aún puede editar integrantes y pagos, pero no eliminar equipos. Un equipo que llega tarde se agrega aprobando su inscripción en línea (antes de la fase final): la app le pregunta el grupo y crea sus partidos.</div>`;
+    h += `<div class="note">Sorteo realizado: aún puede editar ${noRoster(t) ? 'nombres' : 'integrantes'} y pagos, pero no eliminar equipos. Un equipo que llega tarde se agrega aprobando su inscripción en línea (antes de la fase final): la app le pregunta el grupo y crea sus partidos.</div>`;
   }
   h += inscAdminCard();
   h += playerSearchHTML();
@@ -1184,7 +1184,7 @@ function viewEquipos() {
         : `<span class="badge b-bad">Debe ${money(owes)}</span>`;
     h += `<button class="list-item" data-a="editTeam" data-id="${tm.id}">
       ${teamBadge(tm, 40)}
-      <div class="grow"><div class="t">${esc(tm.name)}</div><small>${tm.players.length} integrantes · pagó ${money(tm.paid)}</small></div>
+      <div class="grow"><div class="t">${esc(tm.name)}</div><small>${noRoster(t) ? '' : `${tm.players.length} integrantes · `}pagó ${money(tm.paid)}</small></div>
       ${badge}</button>`;
   }
   return h;
