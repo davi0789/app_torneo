@@ -2,3 +2,6 @@
 node_modules
 
 respaldos/
+
+# Solo en la publicación de otra instalación (build.js)
+public/

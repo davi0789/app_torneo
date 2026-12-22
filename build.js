@@ -4,6 +4,7 @@
 //   Build Command = node build.js       Variable BRAND = nombre de la carpeta en brands/ (ej: sanfernando)
 // El script cambia, solo en esa publicación: el nombre de la app (index.html y manifest), el escudo e íconos
 // (brands/<BRAND>/icons) y brand.js (nombre del torneo nuevo; sin el reglamento de Perquín).
+// Deja la app lista en public/ (lo que Vercel publica cuando hay Build Command).
 // Si algo no cuadra, falla y Vercel deja la publicación anterior: nunca sale una app a medias.
 const fs = require('fs');
 const path = require('path');
@@ -47,4 +48,16 @@ fs.writeFileSync(path.join(ROOT, 'index.html'), index);
 fs.writeFileSync(path.join(ROOT, 'manifest.webmanifest'), JSON.stringify(man, null, 2) + '\n');
 fs.writeFileSync(path.join(ROOT, 'brand.js'), brandJs);
 for (const f of ICONS) fs.copyFileSync(path.join(dir, 'icons', f), path.join(ROOT, 'icons', f));
-console.log(`build.js: marca "${b.app}" (${id}) aplicada`);
+
+// Con un Build Command, Vercel publica la carpeta public/: ahí va la app (las funciones de /api siguen saliendo de api/).
+// public/ no está en git: solo existe en esta publicación.
+const OUT = path.join(ROOT, 'public');
+const STATIC = ['index.html', 'styles.css', 'brand.js', 'crest.js', 'rules.js', 'app.js', 'sw.js', 'manifest.webmanifest'];
+fs.rmSync(OUT, { recursive: true, force: true });
+fs.mkdirSync(path.join(OUT, 'icons'), { recursive: true });
+for (const f of STATIC) fs.copyFileSync(path.join(ROOT, f), path.join(OUT, f));
+for (const f of fs.readdirSync(path.join(ROOT, 'icons'))) fs.copyFileSync(path.join(ROOT, 'icons', f), path.join(OUT, 'icons', f));
+// La app en el teléfono descarga estos archivos (sw.js): si falta alguno, se detiene aquí
+const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+for (const [, f] of sw.matchAll(/'((?:icons\/)?[\w.-]+\.(?:html|css|js|png|webmanifest))'/g)) if (!fs.existsSync(path.join(OUT, f))) fail(`falta ${f} en public/`);
+console.log(`build.js: marca "${b.app}" (${id}) aplicada · app lista en public/`);
