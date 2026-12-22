@@ -1,6 +1,6 @@
 // Estado del torneo. Lectura pública; guardar requiere sesión de organizador (los árbitros usan /api/match).
 // Cada guardado conserva la versión anterior en un historial (últimas 40) para poder restaurarla.
-const { configured, redis, requireAdmin, readBody, K_REV, K_HIST, HIST_MAX, readAll, casWrite, extractCrests } = require('./_lib');
+const { configured, redis, requireAdmin, adminSession, readBody, K_REV, K_HIST, HIST_MAX, readAll, casWrite, extractCrests } = require('./_lib');
 
 /** Resumen corto de una versión: equipos y partidos finalizados. */
 function summary(data) {
@@ -50,16 +50,28 @@ module.exports = async function handler(req, res) {
 
     if (req.method === 'PUT' || req.method === 'POST') {
       // Solo organizadores: un árbitro no puede reemplazar el torneo completo
-      const user = await requireAdmin(req, res);
-      if (!user) return;
+      const s = await adminSession(req, res);
+      if (!s) return;
+      const user = s.user;
       const body = readBody(req);
-      const data = body.data;
+      let data = body.data;
       const tors = data && data.torneos && typeof data.torneos === 'object' ? Object.values(data.torneos) : [];
       const validCat = (t) => t && Array.isArray(t.teams) && Array.isArray(t.matches);
       const validTor = (tor) => tor && tor.cats && typeof tor.cats === 'object'
         && Object.values(tor.cats).length > 0 && Object.values(tor.cats).length <= 30 && Object.values(tor.cats).every(validCat);
       if (!tors.length || tors.length > 50 || !tors.every(validTor)) {
         return res.status(400).json({ error: 'Datos no válidos' });
+      }
+      // Organizador de un solo torneo: de lo que envía solo se toma SU torneo; los demás quedan como están en el
+      // servidor (no puede cambiarlos, borrarlos ni crear torneos nuevos).
+      if (s.tor) {
+        const mine = data.torneos[s.tor];
+        if (!validTor(mine)) return res.status(400).json({ error: 'Datos no válidos' });
+        const cur = await readAll();
+        if (cur.rev !== (Number(body.baseRev) || 0)) return res.status(409).json(cur);
+        if (!cur.data || !cur.data.torneos || !cur.data.torneos[s.tor]) return res.status(403).json({ error: 'Su torneo ya no existe. Hable con un organizador general.' });
+        cur.data.torneos[s.tor] = mine;
+        data = cur.data;
       }
       // Logos subidos: se guardan aparte y en los datos queda solo su referencia
       const converted = await extractCrests(data);

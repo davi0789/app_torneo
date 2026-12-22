@@ -92,16 +92,32 @@ function readBody(req) {
 const ROLES = 'torneo:roles';
 const ROLE_NAMES = ['admin', 'arbitro'];
 async function roleOf(user) { return (user && (await redis(['HGET', ROLES, user]))) || 'admin'; }
-/** Usuario y rol de la sesión, o null. */
+/* Organizador de un solo torneo: torneo:scope guarda usuario → id del torneo. Sin entrada = organizador general
+   (todos los torneos, usuarios, historial, reinicio). root siempre es general. */
+const SCOPE = 'torneo:scope';
+async function scopeOf(user) { return (user && user !== 'root' && (await redis(['HGET', SCOPE, user]))) || ''; }
+/** Usuario, rol y torneo de la sesión ({user, role, tor}; tor = '' si es general o árbitro), o null. */
 async function verifyRole(req) {
   const user = await verify(req);
-  return user ? { user, role: await roleOf(user) } : null;
+  if (!user) return null;
+  const [role, tor] = await Promise.all([roleOf(user), scopeOf(user)]);
+  return { user, role, tor: role === 'admin' ? tor : '' };
 }
-/** Solo organizadores. Responde 401/403 y devuelve null si no corresponde. */
-async function requireAdmin(req, res) {
+/** ¿La sesión puede tocar ese torneo? */
+const canTor = (s, tor) => !!s && (!s.tor || s.tor === tor);
+const SCOPED_MSG = 'Su usuario es organizador de un solo torneo: esta acción es de un organizador general';
+/** Organizadores (generales o de un torneo). Responde 401/403 y devuelve la sesión, o null. */
+async function adminSession(req, res) {
   const s = await verifyRole(req);
   if (!s) { res.status(401).json({ error: 'Debe ingresar como organizador' }); return null; }
   if (s.role !== 'admin') { res.status(403).json({ error: 'Su usuario es de árbitro: no tiene permiso para esta acción' }); return null; }
+  return s;
+}
+/** Solo organizadores generales. Responde 401/403 y devuelve el usuario, o null. */
+async function requireAdmin(req, res) {
+  const s = await adminSession(req, res);
+  if (!s) return null;
+  if (s.tor) { res.status(403).json({ error: SCOPED_MSG }); return null; }
   return s.user;
 }
 
@@ -165,6 +181,6 @@ async function extractCrests(data) {
 module.exports = {
   CRESTS, storeCrestImg, crestToRef, extractCrests,
   configured, redis, hashPass, checkPass, signToken, verify, signData, verifyData, readBody, USERS,
-  ROLES, ROLE_NAMES, roleOf, verifyRole, requireAdmin,
+  ROLES, ROLE_NAMES, roleOf, verifyRole, requireAdmin, adminSession, SCOPE, scopeOf, canTor, SCOPED_MSG,
   K_REV, K_DATA, K_HIST, K_META, HIST_MAX, readAll, casWrite,
 };

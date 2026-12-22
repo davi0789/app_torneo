@@ -207,6 +207,10 @@ let orgs = null; // lista de organizadores (se carga en Ajustes)
 const isAdmin = () => sync.mode === 'local' || !!(auth && auth.token && auth.role !== 'arbitro');
 /** Árbitro: solo maneja los partidos que le asignan (marcador, tarjetas, presentación, tiempos, W.O.). */
 const isRef = () => sync.mode !== 'local' && !!(auth && auth.token && auth.role === 'arbitro');
+/** Organizador de un solo torneo: id de su torneo ('' = organizador general, árbitro o público). El servidor lo hace cumplir. */
+const myTor = () => (sync.mode !== 'local' && auth && auth.token && auth.role !== 'arbitro' && auth.tor) || '';
+/** Organizador general: todos los torneos, usuarios, historial, visitas y reinicio. */
+const isFullAdmin = () => isAdmin() && !myTor();
 const isMyMatch = (m) => !!(m && isRef() && m.ref === auth.user);
 /** ¿Puede anotar en este partido? Organizador siempre; árbitro solo en su partido y mientras no esté finalizado. */
 const canEditMatch = (m) => !!m && (isAdmin() || (isMyMatch(m) && m.status !== 'done'));
@@ -788,13 +792,16 @@ function render() {
   sync.pendingRender = false;
   const adm = isAdmin();
   fixSelection(S);
+  // Organizador de un solo torneo: siempre en su torneo
+  const mt = myTor();
+  if (mt && S.torneos[mt] && S.tor !== mt) { S.tor = mt; S.cat = Object.keys(S.torneos[mt].cats)[0]; }
   const brand = $('#brand-name');
   if (brand) brand.textContent = TOR().name;
   const sub = $('#brand-sub');
   if (sub) {
     const nT = Object.values(CATS_()).reduce((a, t) => a + t.teams.length, 0);
     sub.textContent = TOR().org ? 'Organiza: ' + TOR().org
-      : Object.keys(S.torneos).length > 1 ? 'Toca para cambiar de torneo' : `${Object.keys(CATS_()).length} categorías · ${nT} equipos`;
+      : Object.keys(S.torneos).length > 1 && !myTor() ? 'Toca para cambiar de torneo' : `${Object.keys(CATS_()).length} categorías · ${nT} equipos`;
   }
   const nb = document.querySelector('.nav-brand span');
   if (nb) nb.textContent = TOR().name;
@@ -1658,10 +1665,10 @@ function torneoCard() {
     </select></label>
     <p class="muted" style="font-size:14px;margin:6px 0 0">La automática solo funciona con un partido en vivo (o a punto de empezar) y con la app abierta en pantalla. Cada consulta de cada teléfono cuenta como una visita a Vercel, aunque solo traiga el marcador (plan gratuito: ~1 millón al mes; se revisa en Vercel → Usage). Con 500 personas mirando 4 horas al día: cada 15 s ≈ 14 millones al mes, cada minuto ≈ 3,6 millones, cada 5 minutos ≈ 720 mil. Si el uso va alto, cambie a un intervalo más largo aquí mismo, sin publicar nada. El reloj del partido corre solo en todos los teléfonos con la hora del servidor.</p>
     <p class="muted" style="font-size:14px;margin:8px 0 0">El mínimo y el máximo de jugadores por equipo se configuran en cada categoría, en <b>Inscripción en línea</b> (${esc(catName(S.cat))}: de ${teamSize().min} a ${teamSize().max}). Los demás inscritos aparecen como suplentes.</p>
-    <div class="row" style="margin-top:12px">
+    ${myTor() ? '' : `<div class="row" style="margin-top:12px">
       <button class="btn ghost sm" data-a="openTorneos">🔁 ${others > 1 ? 'Cambiar de torneo (' + others + ')' : 'Torneos'}</button>
       <button class="btn ghost sm" data-a="newTorneo">＋ Nuevo torneo</button>
-    </div>
+    </div>`}
   </div>`;
 }
 
@@ -1795,19 +1802,22 @@ function viewAjustes() {
       <button class="btn danger sm" data-a="logout">Cerrar sesión</button>
     </div>
   </div>
-  <div class="card">
+  ${myTor() ? `<div class="card">
+    <h2>Su acceso</h2>
+    <p class="muted" style="font-size:14px">Es organizador solo de <b>${esc(TOR().name)}</b>: inscribe, sortea, programa y anota todo en este torneo. Los usuarios, los demás torneos, el historial y el reinicio los maneja un organizador general.</p>
+  </div>` : `<div class="card">
     <h2>Usuarios con acceso</h2>
-    <p class="muted" style="font-size:14px"><b>Organizador:</b> inscribe, sortea, programa y anota todo. <b>Árbitro:</b> solo anota marcador, tarjetas, presentación, tiempos y W.O. en los partidos que se le asignen. El público solo ve.</p>
-    <div id="orgList">${orgs ? orgs.users.map((u) => { const r = roleName(u); return `<div class="org"><span>${r === 'arbitro' ? '🧑‍⚖️' : '👤'} ${esc(u)} <span class="badge ${r === 'arbitro' ? 'b-warn' : 'b-ok'}">${r === 'arbitro' ? 'Árbitro' : 'Organizador'}</span>${u === 'root' ? ' <small>(principal)</small>' : ''}${u === orgs.me ? ' <small>(usted)</small>' : ''}</span>
-      ${u === orgs.me || u === 'root' ? '' : `<span class="row" style="flex-wrap:nowrap"><button class="btn ghost sm" data-a="orgRole" data-u="${esc(u)}" data-r="${r === 'arbitro' ? 'admin' : 'arbitro'}">${r === 'arbitro' ? 'Hacer organizador' : 'Hacer árbitro'}</button><button class="btn danger sm" data-a="delOrg" data-u="${esc(u)}">Quitar</button></span>`}</div>`; }).join('') : '<p class="muted">Cargando…</p>'}</div>
+    <p class="muted" style="font-size:14px"><b>Organizador:</b> inscribe, sortea, programa y anota todo (en todos los torneos, o solo en el torneo que se le asigne). <b>Árbitro:</b> solo anota marcador, tarjetas, presentación, tiempos y W.O. en los partidos que se le asignen. El público solo ve.</p>
+    <div id="orgList">${orgs ? orgs.users.map((u) => { const r = roleName(u); return `<div class="org"><span>${r === 'arbitro' ? '🧑‍⚖️' : '👤'} ${esc(u)} <span class="badge ${r === 'arbitro' ? 'b-warn' : 'b-ok'}">${esc(accessLabel(u))}</span>${u === 'root' ? ' <small>(principal)</small>' : ''}${u === orgs.me ? ' <small>(usted)</small>' : ''}</span>
+      ${u === orgs.me || u === 'root' ? '' : `<span class="row" style="flex-wrap:nowrap"><button class="btn ghost sm" data-a="orgRole" data-u="${esc(u)}">Cambiar acceso</button><button class="btn danger sm" data-a="delOrg" data-u="${esc(u)}">Quitar</button></span>`}</div>`; }).join('') : '<p class="muted">Cargando…</p>'}</div>
     <form id="orgForm" class="grid2" style="margin-top:8px" autocomplete="off">
       <input id="o-user" placeholder="Nuevo usuario" autocapitalize="none" spellcheck="false" autocomplete="off">
       <input id="o-pass" type="password" placeholder="Contraseña" autocomplete="new-password">
-      <select id="o-role" style="grid-column:1/3"><option value="admin">Organizador (todo)</option><option value="arbitro">Árbitro (solo sus partidos)</option></select>
+      <select id="o-role" style="grid-column:1/3">${accessOptions().map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('')}</select>
       <button class="btn sm" type="submit" style="grid-column:1/3">＋ Agregar usuario</button>
     </form>
-  </div>` : ''}
-  ${online ? reachHTML() : ''}
+  </div>`}` : ''}
+  ${online && isFullAdmin() ? reachHTML() : ''}
   ${torneoCard()}
   ${categoriesCard()}
   ${rulesCard()}
@@ -1830,7 +1840,7 @@ function viewAjustes() {
     ${sancConfigHTML(c)}
     <small>Doble amarilla en un partido = roja automática. La tarjeta blanca no suspende. Las suspensiones se cumplen con los partidos que el equipo juega. Desempate: puntos → ${(c.tiebreak || 'h2h') === 'h2h' ? 'enfrentamiento directo → diferencia de goles' : 'diferencia de goles'} → goles a favor → menos tarjetas.</small>
   </div>
-  ${online ? `<div class="card">
+  ${online && isFullAdmin() ? `<div class="card">
     <h2>🕘 Historial y restauración</h2>
     <p class="muted" style="font-size:14px">Cada cambio guarda una copia de la versión anterior (últimas 40). Si algo se borra o se cambia por error, puede volver a una versión anterior.</p>
     <button class="btn ghost block sm" data-a="openHistory">Ver versiones anteriores</button>
@@ -1840,7 +1850,7 @@ function viewAjustes() {
     <p class="muted" style="font-size:14px" id="sync-status">${esc(syncText())}</p>
     ${online ? '<button class="btn ghost block sm" data-a="syncNow">🔄 Sincronizar ahora</button>' : ''}
   </div>
-  ${online ? `<div class="card">
+  ${online && isFullAdmin() ? `<div class="card">
     <h2>📲 Versión de la app</h2>
     <p class="muted" style="font-size:14px">Los teléfonos no preguntan solos si hay una versión nueva (así no gastan visitas a Vercel). Después de publicar cambios en la app, toque este botón: cada teléfono descargará la versión nueva una sola vez, la próxima vez que actualice los datos.</p>
     <button class="btn ghost block sm" data-a="bumpApp">📲 Actualizar la app en todos los teléfonos</button>
@@ -1852,7 +1862,7 @@ function viewAjustes() {
     <p class="muted" style="font-size:14px">Descargue una copia de todo el torneo, o restaure una copia anterior.</p>
     <div class="row">
       <button class="btn ghost" data-a="export">⬇️ Exportar</button>
-      <label class="btn ghost">⬆️ Importar<input type="file" accept="application/json,.json" id="importFile" hidden></label>
+      ${myTor() ? '' : '<label class="btn ghost">⬆️ Importar<input type="file" accept="application/json,.json" id="importFile" hidden></label>'}
     </div>
   </div>
   <div class="card">
@@ -1860,7 +1870,7 @@ function viewAjustes() {
     <p class="muted" style="font-size:14px">Elimina equipos, sorteo y resultados de ${esc(catName(S.cat))}, pero conserva la categoría.</p>
     <button class="btn danger block" data-a="resetCat">Vaciar ${esc(catName(S.cat))}</button>
   </div>
-  ${online ? `<div class="card" style="border-color:var(--bad)">
+  ${online && isFullAdmin() ? `<div class="card" style="border-color:var(--bad)">
     <h2>⚠️ Reiniciar todo</h2>
     <p class="muted" style="font-size:14px">Primero descarga una copia de seguridad completa en este teléfono. Luego borra TODOS los torneos, equipos, partidos, resultados, inscripciones, invitaciones y el historial, y crea el torneo nuevo con las categorías Femenino, Juvenil y Libre configuradas según el reglamento 26/27. Solo quedan su usuario (${esc(auth.user)}) y root; los demás usuarios se eliminan. Pide su contraseña.</p>
     <button class="btn danger block" data-a="resetAll">Reiniciar base de datos</button>
@@ -1923,8 +1933,9 @@ function historyHTML() {
 }
 
 function torneosHTML() {
-  const ids = Object.keys(S.torneos).sort((a, b) => (S.torneos[b].createdAt || 0) - (S.torneos[a].createdAt || 0));
-  const adm = isAdmin();
+  const mt = myTor();
+  const ids = mt && S.torneos[mt] ? [mt] : Object.keys(S.torneos).sort((a, b) => (S.torneos[b].createdAt || 0) - (S.torneos[a].createdAt || 0));
+  const adm = isFullAdmin();
   return `<div class="mh"><h2>Torneos</h2><button class="x" data-a="close">✕</button></div>
   <div class="mb" style="padding-top:12px">
     ${ids.map((id) => { const tor = S.torneos[id]; const nTeams = Object.values(tor.cats).reduce((a, t) => a + t.teams.length, 0);
@@ -2396,6 +2407,18 @@ function fieldAddOpen(tm) {
 }
 /** Rol de un usuario según la lista que carga el organizador. */
 const roleName = (u) => (orgs && orgs.roles && orgs.roles[u]) || 'admin';
+/** Torneo de un organizador ('' = todos). */
+const scopeName = (u) => (orgs && orgs.scopes && orgs.scopes[u]) || '';
+/** Accesos que se pueden dar: organizador general, organizador de cada torneo, árbitro. value = rol o "admin:<torneo>". */
+const accessOptions = () => [{ value: 'admin', label: 'Organizador de todos los torneos' },
+  ...Object.keys(S.torneos).sort((a, b) => (S.torneos[b].createdAt || 0) - (S.torneos[a].createdAt || 0)).map((id) => ({ value: 'admin:' + id, label: 'Organizador solo de: ' + S.torneos[id].name })),
+  { value: 'arbitro', label: 'Árbitro (solo sus partidos)' }];
+const parseAccess = (v) => { const [role, tor] = String(v || 'admin').split(':'); return { role: role === 'arbitro' ? 'arbitro' : 'admin', tor: role === 'arbitro' ? '' : tor || '' }; };
+function accessLabel(u) {
+  if (roleName(u) === 'arbitro') return 'Árbitro';
+  const t = scopeName(u);
+  return t ? `Organizador · solo ${S.torneos[t] ? S.torneos[t].name : 'un torneo que ya no existe'}` : 'Organizador · todos los torneos';
+}
 const referees = () => (orgs ? orgs.users.filter((u) => roleName(u) === 'arbitro') : []);
 /** Árbitro del partido: el organizador lo elige; los demás solo lo ven. */
 function refPickHTML(m, adm) {
@@ -2785,13 +2808,13 @@ async function doLogin() {
     const { status, j } = await authCall({ action: setup ? 'setup' : 'login', user, pass });
     if (status === 409 && setup) { sync.needSetup = false; render(); return toast(j.error); }
     if (status !== 200) return toast((j && j.error) || 'No se pudo ingresar');
-    setAuth({ user: j.user, token: j.token, role: j.role || 'admin' });
+    setAuth({ user: j.user, token: j.token, role: j.role || 'admin', tor: j.tor || '' });
     sync.needSetup = false;
     // empezar desde lo que hay en línea para no subir datos viejos de este teléfono
     sync.dirty = false; sync.rev = -1;
     S.tab = 'inicio';
     render();
-    toast(j.role === 'arbitro' ? `🧑‍⚖️ Bienvenido, ${j.user} (árbitro). Sus partidos están en Partidos.` : `👋 Bienvenido, ${j.user}`);
+    toast(j.role === 'arbitro' ? `🧑‍⚖️ Bienvenido, ${j.user} (árbitro). Sus partidos están en Partidos.` : j.tor && S.torneos[j.tor] ? `👋 Bienvenido, ${j.user} (organizador de ${S.torneos[j.tor].name})` : `👋 Bienvenido, ${j.user}`);
     pull(true);
   } catch (e) {
     toast('Sin conexión. Intente de nuevo.');
@@ -3156,7 +3179,7 @@ async function refreshRole() {
   try {
     const { status, j } = await authCall({ action: 'me' });
     if (status === 401) return sessionExpired();
-    if (status === 200 && j.role && j.role !== auth.role) { setAuth(Object.assign({}, auth, { role: j.role })); requestRender(); }
+    if (status === 200 && j.role && (j.role !== auth.role || (j.tor || '') !== (auth.tor || ''))) { setAuth(Object.assign({}, auth, { role: j.role, tor: j.tor || '' })); requestRender(); }
   } catch (e) { /* sin conexión: se usa el rol guardado */ }
 }
 
@@ -4063,9 +4086,12 @@ const actions = {
     toast(status === 200 ? '✅ Contraseña cambiada' : (j && j.error) || 'No se pudo cambiar');
   },
   orgRole: async (d) => {
-    const txt = d.r === 'arbitro' ? 'solo podrá anotar en los partidos que se le asignen' : 'podrá inscribir, sortear, programar y editar todo';
-    if (!(await ask('"' + d.u + '" ' + txt + '.', { title: d.r === 'arbitro' ? 'Hacer árbitro' : 'Hacer organizador', ok: 'Cambiar' }))) return;
-    const { status, j } = await authCall({ action: 'setRole', user: d.u, role: d.r });
+    const cur = roleName(d.u) === 'arbitro' ? 'arbitro' : scopeName(d.u) ? 'admin:' + scopeName(d.u) : 'admin';
+    const v = await askChoice(`Acceso actual de "${d.u}": ${accessLabel(d.u)}.\n\nUn organizador de un solo torneo solo ve y edita ese torneo (sus equipos, inscripciones, sorteo y partidos); no ve los demás torneos ni administra usuarios.`,
+      accessOptions().map((o, i) => ({ key: String(i + 1), label: (o.value === cur ? '✅ ' : '') + o.label, value: o.value, style: o.value === cur ? '' : 'ghost' })), { title: '🔑 Cambiar acceso' });
+    if (v == null || v === cur) return;
+    const { role, tor } = parseAccess(v);
+    const { status, j } = await authCall({ action: 'setRole', user: d.u, role, tor });
     if (status === 401) return sessionExpired();
     if (status !== 200) return toast((j && j.error) || 'No se pudo cambiar el rol');
     orgs = j; render(); toast('Rol actualizado');
@@ -4775,11 +4801,12 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     } catch (e) { toast('Sin conexión'); }
   },
   switchTorneo: (d) => {
-    if (!S.torneos[d.id]) return;
+    if (!S.torneos[d.id] || (myTor() && d.id !== myTor())) return;
     S.tor = d.id; S.cat = Object.keys(CATS_())[0];
     saveLocal(); closeModal(); render(); window.scrollTo(0, 0);
   },
   newTorneo: () => {
+    if (!isFullAdmin()) return toast('Solo un organizador general puede crear torneos');
     askText('Se creará con las mismas categorías y configuración, pero sin equipos.', { title: '🏆 Nuevo torneo', placeholder: 'Ej: Copa Navidad 2026', ok: 'Crear torneo' }).then((v) => {
       const n = (v || '').trim().slice(0, 40);
       if (!n) return;
@@ -4792,6 +4819,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
     });
   },
   delTorneo: (d) => {
+    if (!isFullAdmin()) return toast('Solo un organizador general puede eliminar torneos');
     const tor = S.torneos[d.id];
     if (!tor || Object.keys(S.torneos).length < 2) return;
     askWord('Se eliminará el torneo "' + tor.name + '" con todas sus categorías, equipos y resultados.', { title: '⚠️ Eliminar torneo', ok: 'Eliminar' }).then((ok) => {
@@ -4903,9 +4931,9 @@ document.addEventListener('submit', async (e) => {
   }
   if (e.target.id === 'orgForm') {
     e.preventDefault();
-    const user = $('#o-user').value.trim().toLowerCase(), pass = $('#o-pass').value, role = ($('#o-role') || {}).value || 'admin';
+    const user = $('#o-user').value.trim().toLowerCase(), pass = $('#o-pass').value, { role, tor } = parseAccess(($('#o-role') || {}).value);
     if (!user || !pass) return toast('Escriba usuario y contraseña');
-    const { status, j } = await authCall({ action: 'add', user, pass, role });
+    const { status, j } = await authCall({ action: 'add', user, pass, role, tor });
     if (status === 401) return sessionExpired();
     if (status !== 200) return toast((j && j.error) || 'No se pudo agregar');
     orgs = j; render(); toast('✅ ' + (role === 'arbitro' ? 'Árbitro ' : 'Organizador ') + user + ' agregado');

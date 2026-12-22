@@ -1,6 +1,6 @@
 // Inscripciones en línea: los capitanes inscriben a su equipo y los organizadores aprueban, observan o rechazan.
 // Todas las reglas se validan aquí (en el servidor), no solo en el teléfono del capitán.
-const { configured, redis, checkPass, signData, verifyData, verify, verifyRole, readBody, roleOf, readAll, casWrite, crestToRef } = require('./_lib');
+const { configured, redis, checkPass, signData, verifyData, verify, verifyRole, canTor, readBody, roleOf, readAll, casWrite, crestToRef } = require('./_lib');
 const Rules = require('../rules.js');
 
 const K_INSC = 'torneo:insc';     // hash: código → inscripción (JSON)
@@ -463,6 +463,7 @@ module.exports = async function handler(req, res) {
     if (action === 'matchAdd') {
       const s = await verifyRole(req);
       if (!s) return fail(res, 401, 'Debe ingresar con su usuario');
+      if (!canTor(s, b.tor)) return fail(res, 403, 'Este partido es de otro torneo');
       return await withLock(async () => {
         for (let k = 0; k < 5; k++) {
           const { rev, data } = await readAll();
@@ -515,20 +516,29 @@ module.exports = async function handler(req, res) {
     }
 
     /* ---- Organizadores ---- */
-    const me = await verify(req);
-    if (!me) return fail(res, 401, 'Debe ingresar como organizador');
+    const sess = await verifyRole(req);
+    if (!sess) return fail(res, 401, 'Debe ingresar como organizador');
+    const me = sess.user;
     // Los árbitros no aprueban inscripciones ni administran invitaciones
-    if ((await roleOf(me)) !== 'admin') return fail(res, 403, 'Su usuario es de árbitro: no tiene permiso para esta acción');
+    if (sess.role !== 'admin') return fail(res, 403, 'Su usuario es de árbitro: no tiene permiso para esta acción');
+    // Organizador de un solo torneo: solo ve y toca inscripciones, invitaciones y bajas de su torneo
+    const OTHER = 'Esta inscripción es de otro torneo';
+    const mineTor = (tor) => canTor(sess, tor);
 
     if (action === 'list') {
       const [regs, bans, invites] = await Promise.all([allRegs(), allBans(), allInvites()]);
       const data = await loadData();
-      return res.status(200).json({ regs: regs.map((r) => ({ ...publicReg(r), warn: regWarn(r, data, regs, bans) })).sort((a, z) => (z.updatedAt || 0) - (a.updatedAt || 0)), bans, invites });
+      // Los avisos de nombres repetidos se calculan igual que antes (con todas las inscripciones)
+      return res.status(200).json({
+        regs: regs.filter((r) => mineTor(r.tor)).map((r) => ({ ...publicReg(r), warn: regWarn(r, data, regs, bans) })).sort((a, z) => (z.updatedAt || 0) - (a.updatedAt || 0)),
+        bans: bans.filter((x) => mineTor(x.tor)), invites: invites.filter((x) => mineTor(x.tor)),
+      });
     }
 
     /* Equipo invitado: la organización escribe el nombre del equipo y del representante, y se genera
        un solo código de acceso. Con ese código el capitán entra a su inscripción (sin clave ni otro código). */
     if (action === 'invite') {
+      if (!mineTor(b.tor)) return fail(res, 403, 'Ese torneo no es suyo');
       return await withLock(async () => {
         const data = await loadData();
         const cat = data && data.torneos && data.torneos[b.tor] && data.torneos[b.tor].cats[b.cat];
@@ -561,6 +571,7 @@ module.exports = async function handler(req, res) {
         const raw = await redis(['HGET', K_INSC, String(b.id || '')]);
         if (!raw) return fail(res, 404, 'Inscripción no encontrada');
         const reg = JSON.parse(raw);
+        if (!mineTor(reg.tor)) return fail(res, 403, OTHER);
         const invites = await allInvites();
         const old = invites.filter((i) => i.usedBy === reg.id);
         const code = newCode(new Set(invites.map((i) => i.code)), 8);
@@ -578,6 +589,7 @@ module.exports = async function handler(req, res) {
     if (action === 'invDel') {
       const inv = await getInv(b.code);
       if (!inv) return fail(res, 404, 'Invitación no encontrada');
+      if (!mineTor(inv.tor)) return fail(res, 403, OTHER);
       if (inv.usedBy) return fail(res, 409, 'Este código ya tiene su inscripción; elimine la inscripción si es necesario');
       await redis(['HDEL', K_INV, inv.code]);
       return res.status(200).json({ ok: true });
@@ -588,6 +600,7 @@ module.exports = async function handler(req, res) {
         const raw = await redis(['HGET', K_INSC, String(b.id || '')]);
         const reg = raw ? JSON.parse(raw) : null;
         if (!reg) return fail(res, 404, 'Inscripción no encontrada');
+        if (!mineTor(reg.tor)) return fail(res, 403, OTHER);
         const note = clean(b.note, 500);
         if (b.status === 'aprobada') {
           if (!reg.sentAt) return fail(res, 400, 'El capitán aún no ha enviado la inscripción');
@@ -623,6 +636,7 @@ module.exports = async function handler(req, res) {
         const raw = await redis(['HGET', K_INSC, String(b.id || '')]);
         const reg = raw ? JSON.parse(raw) : null;
         if (!reg) return fail(res, 404, 'Inscripción no encontrada');
+        if (!mineTor(reg.tor)) return fail(res, 403, OTHER);
         if (b.remove) {
           Object.assign(reg, { status: 'rechazada', approvedAt: null, teamId: null, approvedPlayers: [], updatedAt: Date.now() });
           addLog(reg, me, 'eliminado', 'La organización eliminó el equipo del torneo');
@@ -672,6 +686,7 @@ module.exports = async function handler(req, res) {
     }
 
     if (action === 'unban') {
+      if (sess.tor && !String(b.key || '').startsWith(sess.tor + '|')) return fail(res, 403, 'Ese jugador es de otro torneo');
       await redis(['HDEL', K_BANS, String(b.key || '')]);
       return res.status(200).json({ ok: true });
     }
@@ -681,6 +696,7 @@ module.exports = async function handler(req, res) {
       // Un equipo aprobado está en el torneo: se elimina desde el equipo ("Eliminar equipo"), que también cierra la inscripción
       const raw = await redis(['HGET', K_INSC, id]);
       const reg = raw ? JSON.parse(raw) : null;
+      if (sess.tor && (!reg || reg.tor !== sess.tor)) return fail(res, 403, OTHER);
       if (reg && reg.approvedAt) return fail(res, 409, 'Este equipo ya fue aprobado: elimínelo desde el equipo (Equipos → editar → Eliminar equipo)');
       await redis(['HDEL', K_INSC, id]);
       // Su código de acceso deja de existir

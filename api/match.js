@@ -1,7 +1,7 @@
 // Módulo de árbitro: el árbitro solo guarda SUS partidos asignados, y el servidor revisa cada cambio con las
 // mismas reglas que ve en su pantalla (rules.js): suspendidos, presentación, mínimo para iniciar, espera para el
 // W.O., penales y marcador. No puede tocar equipos, sorteo, calendario, ajustes ni partidos finalizados.
-const { configured, verifyRole, readBody, readAll, casWrite } = require('./_lib');
+const { configured, verifyRole, canTor, readBody, readAll, casWrite } = require('./_lib');
 const Rules = require('../rules.js');
 
 /** Campos del partido que maneja el árbitro (todo lo demás debe quedar igual). */
@@ -120,6 +120,7 @@ module.exports = async function handler(req, res) {
     if (!s) return fail(res, 401, 'Debe ingresar con su usuario');
     const b = readBody(req);
     if (b.action !== 'save') return fail(res, 400, 'Acción no válida');
+    if (!canTor(s, b.tor)) return fail(res, 403, 'Este partido es de otro torneo');
     const next = b.match;
     if (!next || typeof next !== 'object' || !next.id) return fail(res, 400, 'Partido no válido');
     if (JSON.stringify(next).length > 60000) return fail(res, 413, 'Datos demasiado grandes');
