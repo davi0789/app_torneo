@@ -211,7 +211,9 @@ let auth = null;
 try { auth = JSON.parse(localStorage.getItem(AUTH_KEY)); } catch (e) { /* nada */ }
 let orgs = null; // lista de organizadores (se carga en Ajustes)
 /** Organizador: todo. Sin base de datos (este teléfono solo) también es organizador. */
-const isAdmin = () => sync.mode === 'local' || !!(auth && auth.token && auth.role !== 'arbitro');
+const isAdmin = () => sync.mode === 'local' || !!(auth && auth.token && auth.role !== 'arbitro' && !lostTor());
+/** Organizador de un solo torneo cuyo torneo ya se eliminó (con los datos del servidor a la vista): queda sin permisos. */
+const lostTor = () => !!(auth && auth.tor && auth.role !== 'arbitro' && sync.known && !S.torneos[auth.tor]);
 /** Árbitro: solo maneja los partidos que le asignan (marcador, tarjetas, presentación, tiempos, W.O.). */
 const isRef = () => sync.mode !== 'local' && !!(auth && auth.token && auth.role === 'arbitro');
 /** Organizador de un solo torneo: id de su torneo ('' = organizador general, árbitro o público). El servidor lo hace cumplir. */
@@ -1800,6 +1802,9 @@ function dataSizeHTML() {
 }
 function viewAjustes() {
   if (isRef()) return refSettingsHTML();
+  if (lostTor()) return `<h1>Ajustes</h1><div class="card"><h2>Su torneo ya no existe</h2>
+    <p class="muted" style="font-size:14px">El torneo del que usted era organizador fue eliminado. Si necesita acceso a otro torneo, hable con un organizador general.</p>
+    <button class="btn danger sm" data-a="logout">Cerrar sesión</button></div>`;
   if (!isAdmin()) return loginHTML();
   const c = T().config;
   const online = sync.mode !== 'local';
@@ -4957,7 +4962,7 @@ document.addEventListener('click', (e) => {
   const fn = actions[el.dataset.a];
   if (!fn) return;
   e.preventDefault();
-  if (!isAdmin() && !PUBLIC_ACTIONS.has(el.dataset.a) && !(isRef() && REF_ACTIONS.has(el.dataset.a))) return toast(isRef() ? 'Como árbitro solo puede anotar en sus partidos' : 'Ingrese como organizador para editar');
+  if (!isAdmin() && !PUBLIC_ACTIONS.has(el.dataset.a) && !(isRef() && REF_ACTIONS.has(el.dataset.a)) && !(lostTor() && el.dataset.a === 'logout')) return toast(isRef() ? 'Como árbitro solo puede anotar en sus partidos' : 'Ingrese como organizador para editar');
   fn(el.dataset, el);
 });
 
