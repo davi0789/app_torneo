@@ -90,8 +90,13 @@ const CHAMP_CATS = [['F', 'Futbolito Femenino', 1, /femen/], ['J', 'Futbolito Ju
 /** Configuración general del torneo (aplica a todos los equipos). */
 /** starters = titulares en cancha (solo para ordenar la lista). El mínimo y máximo de jugadores es de cada categoría (inscOf). */
 const defaultTorConfig = () => ({ starters: 5 });
+/**
+ * Marca de esta instalación (brand.js; en otra instalación lo escribe build.js). Sin brand.js: Perquín.
+ * regPerquin = reglamento 26/27 de Perquín (plantilla, avisos y botones); las demás instalaciones escriben el suyo.
+ */
+const BRAND = Object.assign({ id: 'perquin', app: 'Futbolito Perquín', torName: 'Torneo Navideño Perquín Nuevas Ideas', regPerquin: true }, window.BRAND || {});
 /** Nombre del torneo que se crea al reiniciar. */
-const NEW_TOR_NAME = 'Torneo Navideño Perquín Nuevas Ideas';
+const NEW_TOR_NAME = BRAND.torName;
 /**
  * Torneo nuevo ya configurado según el reglamento 26/27: categorías Femenino, Juvenil y Libre; de 5 a 8 jugadores
  * del municipio; inscripción desde el 25 de noviembre de 2026; altas y bajas durante la primera vuelta; 2 tiempos de
@@ -100,14 +105,14 @@ const NEW_TOR_NAME = 'Torneo Navideño Perquín Nuevas Ideas';
 function newTorneoReglamento(name = NEW_TOR_NAME) {
   const tor = newTorneo(name);
   tor.config = { starters: 5 };
-  tor.rules = RULES_TEMPLATE;
+  tor.rules = BRAND.regPerquin ? RULES_TEMPLATE : '';
   const from = Date.parse('2026-11-25T00:00:00-06:00');
   const { duration, ...match } = MATCH_AGREE;
   for (const c of Object.values(tor.cats)) {
     c.config.duration = duration;
     c.config.match = Object.assign({}, match);
     c.config.sanc = Object.assign({}, SANC_DEF);
-    c.config.insc = Object.assign({}, INSC_DEF, { open: true, from, local: true, changesLeg1: true });
+    c.config.insc = Object.assign({}, INSC_DEF, BRAND.regPerquin ? { open: true, from, local: true, changesLeg1: true } : {});
     Object.assign(c.config, REG_FORMATS[regFormatKey(c.name)].cfg);
   }
   return tor;
@@ -176,7 +181,7 @@ function load() {
     const d = normalizeData(JSON.parse(localStorage.getItem(KEY)));
     if (d) { fixSelection(d); return d; }
   } catch (e) { /* sin datos */ }
-  const d = { torneos: { t1: newTorneo('Mi Torneo') }, tab: 'inicio', view: 'cal' };
+  const d = { torneos: { t1: newTorneo(BRAND.regPerquin ? 'Mi Torneo' : NEW_TOR_NAME) }, tab: 'inicio', view: 'cal' };
   d.torneos.t1.createdAt = 0;
   fixSelection(d);
   return d;
@@ -3888,6 +3893,7 @@ function rulesHTML() {
 /** Categorías que no cumplen el reglamento 26/27: de 5 a 8 jugadores y solo jugadores del municipio. */
 const offAgreement = () => Object.entries(CATS_()).filter(([, c]) => { const i = inscOf(c); return i.min !== INSC_DEF.min || i.max !== INSC_DEF.max || !i.local; });
 function inscAgreementNote() {
+  if (!BRAND.regPerquin) return '';
   const off = offAgreement();
   if (!off.length) return '';
   return `<div class="note warn" style="margin-top:10px">⚠️ Reglamento 26/27: de <b>${INSC_DEF.min} a ${INSC_DEF.max}</b> jugadores por equipo y <b>solo jugadores del municipio</b> en todas las categorías. No lo cumplen: ${off.map(([, c]) => { const i = inscOf(c); return `${esc(c.name)} (${i.min} a ${i.max}${i.local ? '' : ', abierta a otros municipios'})`; }).join(', ')}.
@@ -3919,14 +3925,14 @@ function inscConfigCard(online = true) {
 const strHash = (s) => hash36(String(s).replace(/\r/g, '').trim());
 /** Versiones anteriores del reglamento modelo: si el torneo guardó una sin modificarla, se muestra la vigente. */
 const OLD_TEMPLATES = new Set(['ozxzcr', 'w9b0uk']); // 2026 y el borrador con los acuerdos de la reunión
-const rulesText = (tor) => (tor.rules == null || OLD_TEMPLATES.has(strHash(tor.rules)) ? RULES_TEMPLATE : tor.rules);
+const rulesText = (tor) => (!BRAND.regPerquin ? tor.rules || '' : tor.rules == null || OLD_TEMPLATES.has(strHash(tor.rules)) ? RULES_TEMPLATE : tor.rules);
 function rulesCard() {
   return `<div class="card">
     <h2>📜 Reglamento del torneo</h2>
     <p class="muted" style="font-size:14px">Lo ven capitanes, jugadores y público con el botón “Reglamento”. Formato: <b># Título</b>, <b>- punto</b>, <b>1. punto numerado</b>. Se guarda al salir del cuadro.</p>
     <textarea id="t-rules" rows="10" maxlength="20000" placeholder="Escriba o pegue el reglamento…">${esc(rulesText(TOR()))}</textarea>
     <div class="row" style="margin-top:10px">
-      <button class="btn ghost sm" data-a="rulesTemplate">📄 Usar reglamento Perquín 26/27</button>
+      ${BRAND.regPerquin ? '<button class="btn ghost sm" data-a="rulesTemplate">📄 Usar reglamento Perquín 26/27</button>' : ''}
       <button class="btn ghost sm" data-a="openRules">👁️ Ver</button>
     </div>
   </div>`;
@@ -4729,7 +4735,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
   resetAll: async () => {
     const ok = await askWord('Se borrarán TODOS los torneos, categorías, equipos, partidos, resultados, el historial de versiones, las inscripciones, invitaciones y bajas. Solo quedará su usuario. Antes se descargará en este teléfono una copia de seguridad completa.', { title: '⚠️ Reiniciar base de datos', word: 'REINICIAR', ok: 'Continuar' });
     if (!ok) return toast('No se borró nada');
-    const name = await askText('Nombre del torneo nuevo. Se crea con las categorías Femenino, Juvenil y Libre, configuradas según el reglamento 26/27.', { title: '🏆 Torneo nuevo', value: NEW_TOR_NAME, ok: 'Continuar' });
+    const name = await askText(`Nombre del torneo nuevo. Se crea con las categorías Femenino, Juvenil y Libre${BRAND.regPerquin ? ', configuradas según el reglamento 26/27' : ''}.`, { title: '🏆 Torneo nuevo', value: NEW_TOR_NAME, ok: 'Continuar' });
     if (name == null || !name.trim()) return toast('No se borró nada');
     const pass = await askText('Para confirmar, escriba su contraseña.', { title: '🔑 Contraseña de ' + auth.user, type: 'password', ok: 'Respaldar y reiniciar', danger: true });
     if (!pass) return toast('No se borró nada');

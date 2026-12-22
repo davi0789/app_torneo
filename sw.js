@@ -3,7 +3,7 @@
 // teléfonos") y la app registra sw.js?v=<versión>. Con una versión nueva, el teléfono descarga la app una sola vez.
 const CACHE = 'torneo-app-' + (new URL(self.location.href).searchParams.get('v') || '0');
 const ASSETS = [
-  'index.html', 'styles.css', 'crest.js', 'rules.js', 'app.js', 'manifest.webmanifest',
+  'index.html', 'styles.css', 'brand.js', 'crest.js', 'rules.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png', 'icons/logo-escudo.png', 'icons/logo-escudo-512.png',
 ];
 
