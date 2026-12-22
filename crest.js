@@ -178,12 +178,12 @@ function crestEmblemIcon(e, size = 40) {
 }
 
 /** Reduce una imagen subida a 96x96 y la devuelve como dataURL. */
-function crestFromFile(file) {
+function crestFromFile(file, S = 96) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
-      const S = 96, c = document.createElement('canvas');
+      const c = document.createElement('canvas');
       c.width = S; c.height = S;
       const g = c.getContext('2d');
       const k = Math.min(S / img.width, S / img.height);

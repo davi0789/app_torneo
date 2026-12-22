@@ -205,6 +205,38 @@ function syncTorUrl() {
 const perquinRules = () => !!BRAND.regPerquin && S.tor === latestTorneo(S);
 /** Enlace público de un torneo: el principal con la dirección de siempre; los demás con ?torneo=<nombre corto>. */
 const torneoUrl = (id) => location.origin + '/' + (id && id !== latestTorneo(S) ? '?torneo=' + encodeURIComponent(torSlug(id)) : '');
+/**
+ * Escudo de un torneo: el que subió la organización; si no, el principal usa el de la app (icons/logo-escudo)
+ * y los demás uno con sus iniciales ("Torneo San Fernando" → SF). null = el de la app.
+ */
+const torLogoName = (t) => String((t && t.name) || '').replace(/^(torneo|copa|campeonato)\s+/i, '');
+function torLogo(id) {
+  const t = S.torneos[id];
+  if (!t) return null;
+  if (t.logo && ((t.logo.imgRef && /^[a-f0-9]{24}$/.test(t.logo.imgRef)) || (t.logo.img && /^data:image\/(png|jpeg|webp);base64,/i.test(t.logo.img)))) return t.logo;
+  return id === latestTorneo(S) ? null : { s: 'clasico', p: 'liso', c1: '#0e7490', c2: '#f8fafc', e: 'inicial' };
+}
+/** Dirección de la imagen del escudo (null = el de la app). */
+function torLogoSrc(id) {
+  const cr = torLogo(id);
+  if (!cr) return null;
+  if (cr.imgRef) return 'api/crest?h=' + cr.imgRef;
+  if (cr.img) return cr.img;
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(crestHTML(cr, torLogoName(S.torneos[id]), 120).replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" '));
+}
+/** Pone en el encabezado y en el menú el escudo del torneo abierto. */
+function paintLogos() {
+  const src = torLogoSrc(S.tor);
+  for (const img of document.querySelectorAll('.top .logo, .nav-brand img')) {
+    if (img.dataset.orig == null) { img.dataset.orig = img.getAttribute('src') || ''; img.dataset.origSet = img.getAttribute('srcset') || ''; }
+    const want = src || img.dataset.orig;
+    if (img.getAttribute('src') !== want) {
+      img.setAttribute('src', want);
+      if (!src && img.dataset.origSet) img.setAttribute('srcset', img.dataset.origSet); else img.removeAttribute('srcset');
+    }
+    img.alt = TOR().name;
+  }
+}
 function fixSelection(d) {
   if (!d.torneos[d.tor]) d.tor = latestTorneo(d);
   const cats = d.torneos[d.tor].cats;
@@ -843,6 +875,7 @@ function render() {
   if (!WANT_TOR && !OPEN_MAIN) syncTorUrl();
   const brand = $('#brand-name');
   if (brand) brand.textContent = TOR().name;
+  paintLogos();
   const sub = $('#brand-sub');
   if (sub) {
     const nT = Object.values(CATS_()).reduce((a, t) => a + t.teams.length, 0);
@@ -1699,6 +1732,13 @@ function torneoCard() {
   return `<div class="card">
     <h2>🏆 Torneo</h2>
     <label class="fl">Nombre del torneo<input id="t-name" maxlength="40" value="${esc(tor.name)}" placeholder="Ej: Copa Navidad 2026"></label>
+    <div class="fl">Escudo del torneo</div>
+    <div class="row" style="align-items:center;gap:10px;margin-bottom:10px">
+      <img src="${esc(torLogoSrc(S.tor) || 'icons/logo-escudo.png')}" alt="" style="height:52px;width:auto;object-fit:contain">
+      <label class="btn ghost sm">📷 Subir imagen<input type="file" accept="image/*" id="torLogoFile" hidden></label>
+      ${tor.logo ? '<button class="btn ghost sm" data-a="torLogoDel">Quitar</button>' : ''}
+      <small class="muted" style="flex:1;min-width:160px">${tor.logo ? 'Escudo propio de este torneo.' : S.tor === latestTorneo(S) ? 'Usa el escudo de la app.' : 'Sin imagen: se muestra uno con sus iniciales.'} Se ve arriba, junto al nombre.</small>
+    </div>
     <label class="fl">Organizado por <small>(ONG, iglesia, comunidad, empresa…)</small><input id="t-org" maxlength="60" value="${esc(tor.org || '')}" placeholder="Ej: Iglesia San José"></label>
     <label class="fl">Contacto para el público <small>(opcional: teléfono, WhatsApp o correo)</small><input id="t-contact" maxlength="60" value="${esc(tor.contact || '')}" placeholder="Ej: 7777-7777"></label>
     <label class="fl">Titulares en cancha <small>(para todas las categorías)</small><input type="number" inputmode="numeric" min="1" max="30" data-tcfg="starters" value="${g.starters}"></label>
@@ -4860,6 +4900,7 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
       toast('✅ Versión restaurada');
     } catch (e) { toast('Sin conexión'); }
   },
+  torLogoDel: () => { delete TOR().logo; save(); render(); toast('Escudo quitado'); },
   switchTorneo: (d) => {
     if (!S.torneos[d.id] || (myTor() && d.id !== myTor())) return;
     S.tor = d.id; S.cat = Object.keys(CATS_())[0];
@@ -5105,6 +5146,17 @@ document.addEventListener('change', (e) => {
     const k = el.dataset.crest;
     modal.crest = Object.assign({}, modal.crest && !modal.crest.img && !modal.crest.imgRef ? modal.crest : Object.assign(randomCrest(), { e: 'balon' }), { [k]: el.value });
     updateCrestUI();
+    return;
+  }
+  if (el.id === 'torLogoFile' && el.files[0]) {
+    if (!isAdmin()) return;
+    const file = el.files[0], id = S.tor;
+    el.value = '';
+    crestFromFile(file, 160).then((img) => {
+      if (img.length > 58000) return toast('La imagen es muy pesada: pruebe con otra más sencilla');
+      if (!S.torneos[id]) return;
+      S.torneos[id].logo = { img }; save(); render(); toast('✅ Escudo del torneo guardado');
+    }).catch(() => toast('No se pudo leer la imagen'));
     return;
   }
   if (el.id === 'crestFile' && el.files[0]) {

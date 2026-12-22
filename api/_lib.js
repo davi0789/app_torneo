@@ -171,6 +171,7 @@ async function crestToRef(c) {
 async function extractCrests(data) {
   let n = 0;
   for (const tor of Object.values((data && data.torneos) || {})) {
+    if (tor.logo && tor.logo.img) { tor.logo = await crestToRef(tor.logo); n++; } // escudo del torneo
     for (const cat of Object.values(tor.cats || {})) {
       for (const tm of cat.teams || []) if (tm.crest && tm.crest.img) { tm.crest = await crestToRef(tm.crest); n++; }
     }
