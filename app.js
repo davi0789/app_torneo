@@ -171,15 +171,28 @@ function normalizeData(d) {
 }
 /**
  * Torneo que se muestra por defecto (un teléfono que entra por primera vez): el principal, el primero que se creó.
- * Un torneo agregado después (p. ej. San Fernando) se abre con su propio enlace: ?torneo=<id> (torneoUrl).
+ * Un torneo agregado después (p. ej. San Fernando) se abre con su propio enlace: ?torneo=<nombre corto> (torneoUrl).
  */
 const latestTorneo = (d) => Object.keys(d.torneos).sort((a, b) => (d.torneos[a].createdAt || 0) - (d.torneos[b].createdAt || 0))[0];
-/** Torneo pedido en el enlace (?torneo=<id>): se abre una vez al cargar; después la persona puede cambiar. */
+/** Nombre corto para el enlace: "Torneo San Fernando" → "torneo-san-fernando" (sin tildes ni espacios). */
+const slugify = (s) => norm(s).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+/** Nombre corto de un torneo en su enlace (?torneo=sanfernando): el que eligió la organización o, si no, su nombre. */
+const torSlug = (id) => { const t = S.torneos[id]; return (t && (t.slug || slugify(t.name))) || id; };
+/** Torneo de un enlace: por su nombre corto (con o sin guiones) o por su código interno. '' si no existe. */
+function findTor(q, d = S) {
+  const p = slugify(q), bare = p.replace(/-/g, '');
+  if (!q) return '';
+  if (d.torneos[q]) return q;
+  if (!p) return '';
+  const ids = Object.keys(d.torneos);
+  return ids.find((id) => torSlug(id) === p) || ids.find((id) => torSlug(id).replace(/-/g, '') === bare) || '';
+}
+/** Torneo pedido en el enlace (?torneo=sanfernando): se abre una vez al cargar; después la persona puede cambiar. */
 let WANT_TOR = new URLSearchParams(location.search).get('torneo') || '';
-/** Enlace público de un torneo: el principal con la dirección de siempre; los demás con ?torneo=<id>. */
 /** Reglamento y acuerdos del comité de Perquín: solo en esa instalación y en su torneo principal (no en otro torneo agregado, p. ej. fútbol 11). */
 const perquinRules = () => !!BRAND.regPerquin && S.tor === latestTorneo(S);
-const torneoUrl = (id) => location.origin + '/' + (id && id !== latestTorneo(S) ? '?torneo=' + encodeURIComponent(id) : '');
+/** Enlace público de un torneo: el principal con la dirección de siempre; los demás con ?torneo=<nombre corto>. */
+const torneoUrl = (id) => location.origin + '/' + (id && id !== latestTorneo(S) ? '?torneo=' + encodeURIComponent(torSlug(id)) : '');
 function fixSelection(d) {
   if (!d.torneos[d.tor]) d.tor = latestTorneo(d);
   const cats = d.torneos[d.tor].cats;
@@ -806,7 +819,8 @@ function render() {
   const adm = isAdmin();
   fixSelection(S);
   // Enlace de un torneo (?torneo=<id>): cuando ya llegaron los datos con ese torneo, se abre una sola vez
-  if (WANT_TOR && S.torneos[WANT_TOR]) { if (S.tor !== WANT_TOR) { S.tor = WANT_TOR; S.cat = Object.keys(S.torneos[WANT_TOR].cats)[0]; saveLocal(); } WANT_TOR = ''; }
+  const want = WANT_TOR && findTor(WANT_TOR);
+  if (want) { if (S.tor !== want) { S.tor = want; S.cat = Object.keys(S.torneos[want].cats)[0]; saveLocal(); } WANT_TOR = ''; }
   // Organizador de un solo torneo: siempre en su torneo
   const mt = myTor();
   if (mt && S.torneos[mt] && S.tor !== mt) { S.tor = mt; S.cat = Object.keys(S.torneos[mt].cats)[0]; }
@@ -1680,7 +1694,8 @@ function torneoCard() {
     </select></label>
     <p class="muted" style="font-size:14px;margin:6px 0 0">La automática solo funciona con un partido en vivo (o a punto de empezar) y con la app abierta en pantalla. Cada consulta de cada teléfono cuenta como una visita a Vercel, aunque solo traiga el marcador (plan gratuito: ~1 millón al mes; se revisa en Vercel → Usage). Con 500 personas mirando 4 horas al día: cada 15 s ≈ 14 millones al mes, cada minuto ≈ 3,6 millones, cada 5 minutos ≈ 720 mil. Si el uso va alto, cambie a un intervalo más largo aquí mismo, sin publicar nada. El reloj del partido corre solo en todos los teléfonos con la hora del servidor.</p>
     <p class="muted" style="font-size:14px;margin:8px 0 0">El mínimo y el máximo de jugadores por equipo se configuran en cada categoría, en <b>Inscripción en línea</b> (${esc(catName(S.cat))}: de ${teamSize().min} a ${teamSize().max}). Los demás inscritos aparecen como suplentes.</p>
-    ${others > 1 ? `<p class="muted" style="font-size:14px;margin:8px 0 0">🔗 Enlace para el público de este torneo: <b style="word-break:break-all">${esc(torneoUrl(S.tor))}</b>${S.tor === latestTorneo(S) ? ' (torneo principal: es el que abre quien entra sin enlace)' : ''}. Se comparte con el botón Compartir de arriba.</p>` : ''}
+    ${others > 1 ? `${S.tor === latestTorneo(S) ? '' : `<label class="fl">Nombre corto para el enlace <small>(letras y números, sin espacios)</small><input id="t-slug" maxlength="30" value="${esc(torSlug(S.tor))}" placeholder="Ej: sanfernando" autocapitalize="none" spellcheck="false"></label>`}
+    <p class="muted" style="font-size:14px;margin:8px 0 0">🔗 Enlace para el público de este torneo: <b style="word-break:break-all">${esc(torneoUrl(S.tor))}</b>${S.tor === latestTorneo(S) ? ' (torneo principal: es el que abre quien entra sin <b>?torneo=</b>)' : ''}. Se comparte con el botón Compartir de arriba.</p>` : ''}
     ${myTor() ? '' : `<div class="row" style="margin-top:12px">
       <button class="btn ghost sm" data-a="openTorneos">🔁 ${others > 1 ? 'Cambiar de torneo (' + others + ')' : 'Torneos'}</button>
       <button class="btn ghost sm" data-a="newTorneo">＋ Nuevo torneo</button>
@@ -4839,6 +4854,11 @@ Queda registrado quién lo inscribió. Un jugador inscrito ya no puede pasar a o
       const id = 't' + uid();
       S.torneos[id] = newTorneo(n, CATS_());
       S.torneos[id].config = clone(TC());
+      // Nombre corto del enlace, único (si después cambia el nombre del torneo, el enlace no se rompe)
+      const base = slugify(n).replace(/^torneo-/, '') || 'torneo';
+      let sl = base, k = 2;
+      while (findTor(sl)) sl = base.slice(0, 27) + '-' + k++;
+      S.torneos[id].slug = sl;
       S.tor = id; S.cat = Object.keys(CATS_())[0];
       save(); closeModal(); render();
       toast('🏆 Torneo "' + n + '" creado con las mismas categorías');
@@ -4991,6 +5011,15 @@ document.addEventListener('change', (e) => {
     if (!isAdmin()) return;
     TOR()[el.id === 't-org' ? 'org' : 'contact'] = el.value.trim().slice(0, 60);
     save(); render(); toast(el.id === 't-org' ? 'Organizador guardado' : 'Contacto guardado');
+    return;
+  }
+  if (el.id === 't-slug') {
+    if (!isAdmin()) return;
+    const s = slugify(el.value);
+    if (!s) { el.value = torSlug(S.tor); return toast('Escriba un nombre corto: letras y números'); }
+    const other = Object.keys(S.torneos).find((id) => id !== S.tor && (torSlug(id) === s || torSlug(id).replace(/-/g, '') === s.replace(/-/g, '')));
+    if (other) { el.value = torSlug(S.tor); return toast(`Ese nombre ya lo usa el torneo "${S.torneos[other].name}"`); }
+    TOR().slug = s; save(); render(); toast('🔗 Enlace: ' + torneoUrl(S.tor));
     return;
   }
   if (el.id === 't-name') {
