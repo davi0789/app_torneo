@@ -189,6 +189,18 @@ function findTor(q, d = S) {
 }
 /** Torneo pedido en el enlace (?torneo=sanfernando): se abre una vez al cargar; después la persona puede cambiar. */
 let WANT_TOR = new URLSearchParams(location.search).get('torneo') || '';
+/** Sin ?torneo= en la dirección se abre el principal, aunque en este teléfono se haya visto otro torneo. */
+let OPEN_MAIN = !WANT_TOR;
+/** Ya se confirmó con el servidor que los datos están al día (para saber si un ?torneo= de verdad no existe). */
+let dataFresh = false;
+/** La dirección de arriba muestra el torneo abierto (?torneo=<nombre corto>; nada en el principal): al recargar se queda ahí. */
+function syncTorUrl() {
+  if (!S.torneos[S.tor] || !window.history || !history.replaceState) return;
+  const u = new URL(location.href), want = S.tor === latestTorneo(S) ? '' : torSlug(S.tor);
+  if ((u.searchParams.get('torneo') || '') === want) return;
+  if (want) u.searchParams.set('torneo', want); else u.searchParams.delete('torneo');
+  try { history.replaceState(history.state, '', u.pathname + u.search + u.hash); } catch (e) { /* nada */ }
+}
 /** Reglamento y acuerdos del comité de Perquín: solo en esa instalación y en su torneo principal (no en otro torneo agregado, p. ej. fútbol 11). */
 const perquinRules = () => !!BRAND.regPerquin && S.tor === latestTorneo(S);
 /** Enlace público de un torneo: el principal con la dirección de siempre; los demás con ?torneo=<nombre corto>. */
@@ -819,11 +831,16 @@ function render() {
   const adm = isAdmin();
   fixSelection(S);
   // Enlace de un torneo (?torneo=<id>): cuando ya llegaron los datos con ese torneo, se abre una sola vez
+  const openTor = (id) => { if (S.torneos[id] && S.tor !== id) { S.tor = id; S.cat = Object.keys(S.torneos[id].cats)[0]; saveLocal(); } };
   const want = WANT_TOR && findTor(WANT_TOR);
-  if (want) { if (S.tor !== want) { S.tor = want; S.cat = Object.keys(S.torneos[want].cats)[0]; saveLocal(); } WANT_TOR = ''; }
+  if (want) { openTor(want); WANT_TOR = ''; }
+  else if (WANT_TOR && dataFresh) { openTor(latestTorneo(S)); WANT_TOR = ''; } // ese torneo no existe: el principal
+  // Sin ?torneo=: el principal (con datos a la vista; un teléfono nuevo lo recibe al llegar los datos)
+  if (OPEN_MAIN && (sync.known || dataFresh || sync.mode === 'local')) { openTor(latestTorneo(S)); OPEN_MAIN = false; }
   // Organizador de un solo torneo: siempre en su torneo
   const mt = myTor();
   if (mt && S.torneos[mt] && S.tor !== mt) { S.tor = mt; S.cat = Object.keys(S.torneos[mt].cats)[0]; }
+  if (!WANT_TOR && !OPEN_MAIN) syncTorUrl();
   const brand = $('#brand-name');
   if (brand) brand.textContent = TOR().name;
   const sub = $('#brand-sub');
@@ -3066,15 +3083,17 @@ async function pull(full) {
     if (status !== 200) throw new Error(status);
     sync.at = Date.now();
     setMode('online');
-    if (j.same) { saveSync(); if (sync.dirty) schedulePush(0); return; }
+    if (j.same) { dataFresh = true; saveSync(); if (sync.dirty) schedulePush(0); if (WANT_TOR) requestRender(); return; }
     if (!j.data) {                                   // base vacía: subir lo de este teléfono
       if (isAdmin() && totalTeams(S) > 0) { sync.dirty = true; sync.rev = j.rev; schedulePush(0); }
       return;
     }
     if (sync.dirty && sync.known && signedIn()) return schedulePush(0); // push combina si hay conflicto
     // Una copia guardada por la red puede tener unos segundos de atraso: nunca volver a una versión anterior
-    if (sync.known && j.rev < sync.rev) return;
+    dataFresh = true;
+    if (sync.known && j.rev < sync.rev) { if (WANT_TOR) requestRender(); return; }
     if (j.rev !== sync.rev || !sync.known) adopt(j);
+    else if (WANT_TOR) requestRender();
   } catch (e) {
     setMode('offline');
   }
@@ -3310,7 +3329,7 @@ function startSync() {
   if (location.protocol === 'file:') return setMode('local');
   visitPing();
   if (hasSession()) pull(true);
-  else if (sync.known && Date.now() - (sync.at || 0) < pubMin()) setMode('online', false); // recargó hace poco: usa lo guardado
+  else if (sync.known && Date.now() - (sync.at || 0) < pubMin()) { dataFresh = true; setMode('online', false); } // recargó hace poco: usa lo guardado
   else pull(!sync.known);
   refreshRole().then(() => { if (auth && isAdmin()) loadOrgs(); }); // la lista de usuarios sirve para asignar árbitros
   setInterval(() => {
